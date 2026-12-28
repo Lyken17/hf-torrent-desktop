@@ -34,7 +34,7 @@ pub fn next_id() -> String {
 }
 
 pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", next_id()));
+    let tmp = path.with_file_name(format!(".{}.tmp", next_id()));
     let mut file = fs::File::create_new(&tmp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -96,6 +96,8 @@ struct Preview {
     torrent_files: Vec<String>,
     #[serde(skip)]
     source: Option<Torrent>,
+    #[serde(skip)]
+    revision: Option<String>,
 }
 
 impl Preview {
@@ -112,6 +114,7 @@ impl Preview {
             id: next_id(),
             snapshot,
             locked: false,
+            revision: Some(revision.to_owned()),
             torrent_files: if available { torrent_files } else { vec![] },
             source: available.then_some(sample),
         })
@@ -125,6 +128,7 @@ impl Preview {
             id: next_id(),
             snapshot,
             locked: true,
+            revision: None,
             torrent_files: paths,
             source: Some(torrent),
         })
@@ -135,6 +139,7 @@ impl Preview {
 struct Row {
     job: Job,
     torrent_file: PathBuf,
+    weights_dir: PathBuf,
     progress: Meter,
 }
 
@@ -320,6 +325,7 @@ impl Actor {
         let mut state = self.state.lock().unwrap();
         let row = Row {
             torrent_file: job.torrent_file(),
+            weights_dir: job.weights_dir(),
             job: job.clone(),
             progress: progress.clone(),
         };
@@ -328,6 +334,7 @@ impl Actor {
             stopped_seeding = !job.seed && matches!(prior.phase, Phase::Seeding);
             let mut p = progress.lock().unwrap();
             p.transferred = prior.transferred;
+            p.reused = prior.reused;
             p.http = prior.http;
             p.bt = prior.bt;
             p.uploaded = prior.uploaded;
@@ -520,15 +527,13 @@ impl Actor {
                 ensure!(folder.is_absolute(), "Choose an absolute download path");
                 fs::create_dir_all(&folder)?;
                 let id = next_id();
-                let label = format!(
-                    "{}-{}-{}",
-                    snapshot.repo.replace('/', "--"),
-                    &snapshot.commit[..8],
-                    &id[24..]
-                );
-                let dir = folder.canonicalize()?.join(label);
-                fs::create_dir(&dir).context("Could not create the download folder")?;
+                let dir = crate::cache::repository(
+                    &folder.canonicalize()?,
+                    &snapshot,
+                    selected.revision.as_deref(),
+                )?;
                 let job = Job {
+                    shared: true,
                     id: id.clone(),
                     snapshot,
                     dir,

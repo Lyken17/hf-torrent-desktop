@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct Weight: Decodable, Identifiable {
+struct Weight: Decodable, Identifiable, Hashable, Sendable {
     let path: String
     let size: Int64
     let sha256: String
@@ -73,7 +73,7 @@ struct SeedTime: Decodable {
 
 struct Metrics: Decodable {
     let phase: String
-    let transferred, checked, http, bt, uploaded: Int64
+    let transferred, checked, reused, http, bt, uploaded: Int64
     let peers: Int
     let trackers: [TrackerStatus]
     let seedTime: SeedTime
@@ -84,6 +84,8 @@ struct Metrics: Decodable {
         switch phase {
         case "downloading": "Downloading"
         case "checking": "Checking Pieces"
+        case "waiting": "Waiting for Shared Weights"
+        case "checkingcache": "Checking Local Files"
         case "verifying": "Verifying Weights"
         case "seeding": "Seeding"
         case "paused": "Paused"
@@ -108,7 +110,7 @@ struct Metrics: Decodable {
 
 struct Transfer: Decodable, Identifiable {
     let job: Job
-    let torrentFile: String
+    let torrentFile, weightsDir: String
     let progress: Metrics
     var id: String { job.id }
     var amount: Int64 { progress.verifying ? progress.checked : progress.transferred }
@@ -196,6 +198,30 @@ final class Store: ObservableObject {
 
     var current: Transfer? { state.rows.first { $0.id == selected } }
     var chosen: [Weight] { state.preview?.snapshot.files.filter { paths.contains($0.path) } ?? [] }
+
+    // Size is only a preview hint. Rust checks each digest before reuse.
+    func localWeights(for snapshot: Snapshot) async -> Set<Weight> {
+        let folder = directory
+        let blobs = folder.appendingPathComponent("models--" + snapshot.repo.replacingOccurrences(of: "/", with: "--"))
+            .appendingPathComponent("blobs")
+        let previous = state.rows.filter { row in
+            row.progress.finished && row.job.snapshot.repo.caseInsensitiveCompare(snapshot.repo) == .orderedSame &&
+            URL(fileURLWithPath: row.job.dir).deletingLastPathComponent().path == folder.path
+        }.map { URL(fileURLWithPath: $0.weightsDir) }
+        let files = snapshot.files
+        return await Task.detached(priority: .utility) {
+            Set(files.filter { file in
+                let candidates = [blobs.appendingPathComponent(file.sha256)] +
+                    previous.map { $0.appendingPathComponent(file.path) }
+                return candidates.contains { url in
+                    guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                          info.isRegularFile == true, let size = info.fileSize else { return false }
+                    return Int64(size) == file.size
+                }
+            })
+        }.value
+    }
+
     var hasTorrent: Bool {
         guard let preview = state.preview, !paths.isEmpty else { return false }
         return Set(preview.torrentFiles) == paths

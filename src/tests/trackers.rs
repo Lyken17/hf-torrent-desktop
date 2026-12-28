@@ -109,7 +109,15 @@ async fn via_trackers(model: &Snapshot, mut torrent: Torrent, dir: &Path) -> Res
     );
     let hub = Hub::new()?;
     let out = tempfile::tempdir()?;
-    let offline = Swarm::open(&hub, model, &torrent, dir, Role::Seed, Network::default()).await?;
+    let offline = Swarm::open(
+        &hub,
+        model,
+        &torrent,
+        &test_files(model, dir, true)?,
+        Role::Seed,
+        Network::default(),
+    )
+    .await?;
     assert!(offline.trackers().is_empty());
     assert!(
         timeout(Duration::from_millis(250), tracker.accept())
@@ -133,15 +141,23 @@ async fn via_trackers(model: &Snapshot, mut torrent: Torrent, dir: &Path) -> Res
         listen.announce_port = Some(addr.port());
         Ok(opts)
     };
-    let seed =
-        Swarm::open_with_options(&hub, model, &torrent, dir, Role::Seed, None, options()?).await?;
+    let seed = Swarm::open_with_options(
+        &hub,
+        model,
+        &torrent,
+        &test_files(model, dir, true)?,
+        Role::Seed,
+        None,
+        options()?,
+    )
+    .await?;
     let port = timeout(Duration::from_secs(10), announces(&tracker, 0, None)).await??;
     assert_eq!(port, seed.address().port());
     let client = Swarm::open_with_options(
         &hub,
         model,
         &torrent,
-        out.path(),
+        &test_files(model, out.path(), false)?,
         Role::Peers,
         None,
         options()?,
@@ -313,7 +329,7 @@ async fn changing_trackers_keeps_swarm_and_reports_http_failure_and_udp_success(
         &Hub::new()?,
         &snapshot,
         &torrent,
-        dir.path(),
+        &test_files(&snapshot, dir.path(), true)?,
         Role::Seed,
         None,
         options,

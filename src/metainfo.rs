@@ -1,5 +1,5 @@
 //! Canonical v1 multi-file torrents. BEP 19 appends <name>/<path> to the base URL.
-use std::{path::Path, sync::LazyLock};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
 use bendy::serde::{from_bytes, to_bytes};
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::{fs::File, io::AsyncReadExt};
 
 use crate::hub::{Hub, Snapshot, valid_hex, validate_path, validate_repo};
+use crate::storage::Files;
 
 pub const PIECE: usize = 4 * 1024 * 1024;
 pub const MAX_META: usize = 16 * 1024 * 1024;
@@ -166,15 +167,32 @@ impl Torrent {
     }
 
     // Stream the file set once. SHA-256 resets per file, SHA-1 only at piece boundaries.
-    pub async fn verify(snapshot: &Snapshot, dir: &Path, progress: impl Fn(u64)) -> Result<Self> {
+    #[cfg(test)]
+    pub async fn verify(
+        snapshot: &Snapshot,
+        dir: &std::path::Path,
+        progress: impl Fn(u64),
+    ) -> Result<Self> {
+        Self::verify_files(snapshot, &Files::in_dir(snapshot, dir, true), progress).await
+    }
+
+    pub async fn verify_files(
+        snapshot: &Snapshot,
+        files: &Files,
+        progress: impl Fn(u64),
+    ) -> Result<Self> {
         snapshot.validate()?;
+        ensure!(
+            files.entries.len() == snapshot.files.len(),
+            "Missing weight files"
+        );
         let mut piece = Sha1::new();
         let mut filled = 0;
         let mut hashes = Vec::new();
         let mut done = 0;
         let mut buf = vec![0; 512 * 1024];
-        for spec in &snapshot.files {
-            let mut file = File::open(dir.join(&spec.path))
+        for (spec, entry) in snapshot.files.iter().zip(&files.entries) {
+            let mut file = File::open(&entry.path)
                 .await
                 .with_context(|| format!("Could not read {}", spec.path))?;
             ensure!(

@@ -53,6 +53,10 @@ struct DetailView: View {
                             if p.phase == "downloading" { Text("↓ \(bytes(speed))/s") }
                             if p.phase == "verifying" { Text("Verifying SHA-256 against the Hub") }
                         }.foregroundStyle(.secondary).monospacedDigit()
+                        if p.reused > 0 {
+                            Label("\(bytes(p.reused)) reused from verified local files", systemImage: "internaldrive")
+                                .foregroundStyle(.secondary).font(.callout)
+                        }
                         if let message = p.message {
                             Text(message).foregroundStyle(p.phase == "failed" ? .red : Color.secondary)
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -161,7 +165,7 @@ struct DetailView: View {
                             if file.id != model.files.last?.id { Divider().padding(.leading, 16) }
                         }
                     }
-                    Text(row.job.dir).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(row.weightsDir).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
             }.padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 32)
         }.alert("Remove this transfer?", isPresented: $confirmRemove) {
@@ -205,8 +209,7 @@ struct DetailView: View {
     }
 
     private func reveal() {
-        let folder = URL(fileURLWithPath: row.job.dir)
-        NSWorkspace.shared.open(p.finished ? folder.appendingPathComponent("weights") : folder)
+        NSWorkspace.shared.open(URL(fileURLWithPath: p.finished ? row.weightsDir : row.job.dir))
     }
 
     @ViewBuilder private var controls: some View {

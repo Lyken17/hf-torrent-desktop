@@ -46,7 +46,8 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     }
     await waitFor("restored seeder") { store.state.seeding >= 1 }
     if ProcessInfo.processInfo.environment["HF_QA_INTEROP"] == "yes" {
-        let seed = store.state.rows.first { $0.progress.phase == "seeding" }!
+        await waitFor("shared cache seeder") { store.state.seeding == 2 }
+        let seed = store.state.rows.first { $0.weightsDir.contains("/snapshots/") }!
         guard let window = NSApp.windows.first(where: { $0.title == "HF Torrent" }) else { exit(5) }
         window.close()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
@@ -85,6 +86,9 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     print("PASS native settings + manual tracker preview + timed seeding")
     store.lookup()
     await waitFor("model") { store.validSelection && store.hasTorrent }
+    guard await store.localWeights(for: store.state.preview!.snapshot).count == 1 else { exit(15) }
+    store.paths.insert("flax_model.msgpack")
+    await waitFor("overlapping selection") { store.mode == "http" && store.chosen.count == 2 }
     await save("new")
     store.loadTorrent(URL(fileURLWithPath: first.torrentFile))
     await waitFor("import") { store.state.preview?.locked == true && store.validSelection }
@@ -92,9 +96,10 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     store.discovery = false
     store.mode = "peers"
     store.start()
-    await waitFor("local BT download") { store.state.seeding == 2 && store.current?.id != first.id }
+    await waitFor("verified local reuse") { store.state.seeding == 2 && store.current?.id != first.id }
     let result = store.current!
-    guard result.progress.bt == 250540281, result.progress.http == 0,
+    guard result.progress.reused == 250540281, result.progress.bt == 0, result.progress.http == 0,
+          result.weightsDir.contains("/models--facebook--opt-125m/snapshots/"),
           result.progress.hash == "2ae3c812091737d99c461f9604ddf21200f62800" else { exit(6) }
     await save("seed")
     store.send("seed", ["id":result.id,"enabled":false])
@@ -119,6 +124,6 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     print("PASS global trackers on both OPT-125M exports and the cached torrent")
     store.send("seed", ["id":result.id,"enabled":true])
     await waitFor("start seeding") { store.current?.progress.phase == "seeding" }
-    print("PASS import + BT \(result.progress.bt) + verify + share + restart seeding")
+    print("PASS import + reuse \(result.progress.reused) + BT \(result.progress.bt) + verify + share + restart seeding")
     NSApp.terminate(nil)
 }

@@ -2,6 +2,7 @@
 //! HTTP worker. rqbit selects and verifies pieces for both sources and is the only
 //! writer. No second downloader races the torrent client for the same files.
 use std::{
+    io::SeekFrom,
     net::SocketAddr,
     sync::{
         Arc, Mutex,
@@ -13,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use sha1::{Digest, Sha1};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     time::{sleep, timeout},
 };
@@ -22,11 +23,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     hub::{Hub, Snapshot},
     metainfo::{PIECE, Torrent},
+    storage::Files,
 };
 
 #[derive(Default)]
 pub struct Counters {
     pub delivered: AtomicU64,
+    pub http: AtomicU64,
     pub live: AtomicU32,
     pub error: Mutex<Option<String>>,
 }
@@ -34,6 +37,7 @@ pub struct Counters {
 pub struct WebSeed {
     pub hub: Hub,
     pub snapshot: Snapshot,
+    pub files: Files,
     pub torrent: Torrent,
     pub client_id: [u8; 20],
     pub counters: Arc<Counters>,
@@ -75,19 +79,25 @@ impl WebSeed {
         let end = (start + PIECE as u64).min(self.snapshot.total());
         let mut data = Vec::with_capacity((end - start) as usize);
         let mut base = 0;
-        for file in &self.snapshot.files {
+        for (file, entry) in self.snapshot.files.iter().zip(&self.files.entries) {
             let limit = base + file.size;
             if start < limit && end > base {
-                let bytes = self
-                    .hub
-                    .range(
-                        &self.snapshot,
-                        file,
-                        start.saturating_sub(base),
-                        end.min(limit) - base - 1,
-                    )
-                    .await?;
-                data.extend_from_slice(&bytes);
+                let offset = start.saturating_sub(base);
+                let len = end.min(limit) - base - offset;
+                if entry.read_only {
+                    let mut local = tokio::fs::File::open(&entry.path).await?;
+                    local.seek(SeekFrom::Start(offset)).await?;
+                    let at = data.len();
+                    data.resize(at + len as usize, 0);
+                    local.read_exact(&mut data[at..]).await?;
+                } else {
+                    let bytes = self
+                        .hub
+                        .range(&self.snapshot, file, offset, offset + len - 1)
+                        .await?;
+                    self.counters.http.fetch_add(len, Ordering::Relaxed);
+                    data.extend_from_slice(&bytes);
+                }
             }
             base = limit;
             if base >= end {

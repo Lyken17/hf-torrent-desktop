@@ -4,6 +4,7 @@ struct NewDownload: View {
     @EnvironmentObject var store: Store
     @State private var showNetwork = false
     @State private var filter = ""
+    @State private var local = Set<Weight>()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,7 +57,13 @@ struct NewDownload: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(store.paths.count == 1 ? "1 file selected" : "\(store.paths.count) files selected")
                         .foregroundStyle(.secondary).font(.callout)
-                    Text(bytes(store.chosen.reduce(0) { $0 + $1.size })).font(.title3.weight(.semibold)).monospacedDigit()
+                    HStack(spacing: 8) {
+                        Text(bytes(store.chosen.reduce(0) { $0 + $1.size })).font(.title3.weight(.semibold))
+                        let available = store.chosen.filter(local.contains).reduce(Int64(0)) { $0 + $1.size }
+                        if available > 0 {
+                            Text("·  \(bytes(available)) on disk").foregroundStyle(.secondary)
+                        }
+                    }.monospacedDigit()
                 }
                 Spacer()
                 if !store.validSelection && store.state.preview != nil && !store.paths.isEmpty && !store.state.busy {
@@ -69,6 +76,13 @@ struct NewDownload: View {
                 .disabled(!store.validSelection || store.submitting)
                 .buttonStyle(StartButton())
             }.padding(.horizontal, 32).padding(.vertical, 16)
+        }
+        .task(id: [store.state.preview?.id ?? "", store.directory.path] +
+              store.state.rows.filter { $0.progress.finished }.map(\.id)) {
+            local.removeAll()
+            guard let preview = store.state.preview else { return }
+            let found = await store.localWeights(for: preview.snapshot)
+            if !Task.isCancelled { local = found }
         }
         .onChange(of: store.paths) { _, _ in
             if !store.hasTorrent { store.mode = "http" }
@@ -107,6 +121,11 @@ struct NewDownload: View {
                                 Text(file.path).lineLimit(1).truncationMode(.middle).help(file.path)
                             }.toggleStyle(.checkbox).disabled(p.locked)
                             Spacer()
+                            if local.contains(file) {
+                                Label("On Disk", systemImage: "internaldrive")
+                                    .font(.caption).foregroundStyle(Color.ocean)
+                                    .help("HF Torrent will verify and reuse the local file if its SHA-256 digest matches.")
+                            }
                             Text(file.format).foregroundStyle(.secondary).font(.callout)
                             Text(bytes(file.size)).monospacedDigit().frame(width: 86, alignment: .trailing)
                         }

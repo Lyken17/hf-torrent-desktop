@@ -12,7 +12,7 @@ root = Path(os.environ["HF_QA_ROOT"])
 ready = root / "listener"
 assert not ready.exists()
 app = subprocess.Popen(
-    ["target/HF Torrent QA.app/Contents/MacOS/HF Torrent"],
+    ["target/HF Torrent QA.app/Contents/MacOS/HF Torrent", "-ApplePersistenceIgnoreState", "YES"],
     env=dict(os.environ, HF_QA_INTEROP="yes"),
 )
 try:

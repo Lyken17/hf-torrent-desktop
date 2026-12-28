@@ -12,6 +12,9 @@ if [[ "${1:-}" = "--qa" ]]; then
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" target/AppIcon.iconset
 cp macos/Info.plist "$app/Contents/Info.plist"
+if [[ "${1:-}" == "--qa" ]]; then
+    plutil -replace CFBundleIdentifier -string dev.hftorrent.desktop.qa "$app/Contents/Info.plist"
+fi
 plutil -lint "$app/Contents/Info.plist"
 target="$(uname -m)-apple-macos$MACOSX_DEPLOYMENT_TARGET"
 if [[ ! -f target/AppIcon.icns || scripts/Icon.swift -nt target/AppIcon.icns ]]; then

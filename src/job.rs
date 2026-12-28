@@ -1,4 +1,4 @@
-//! A job owns a fresh directory. Only fully verified snapshots are promoted to weights/.
+//! Each transfer has an independent torrent and shares verified repository blobs.
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,9 +14,11 @@ use tokio::{
 };
 
 use crate::{
+    cache::Cache,
     hub::{Hub, Snapshot},
     metainfo::{MAX_META, Torrent},
     settings::Settings,
+    storage::Files,
     swarm::{Network, Role, Swarm, TrackerState},
 };
 
@@ -33,6 +35,8 @@ pub struct Job {
     pub id: String,
     pub snapshot: Snapshot,
     pub dir: PathBuf,
+    #[serde(default)]
+    pub shared: bool,
     pub mode: Mode,
     pub public: bool,
     pub seed: bool,
@@ -45,6 +49,8 @@ pub struct Job {
 pub enum Phase {
     #[default]
     Queued,
+    Waiting,
+    CheckingCache,
     Checking,
     Downloading,
     Verifying,
@@ -59,6 +65,7 @@ pub struct Progress {
     pub phase: Phase,
     pub transferred: u64,
     pub checked: u64,
+    pub reused: u64,
     pub http: u64,
     pub bt: u64,
     pub uploaded: u64,
@@ -141,7 +148,7 @@ pub fn check_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn prepare_files(dir: &Path, snapshot: &Snapshot) -> Result<()> {
+pub(crate) fn prepare_files(dir: &Path, snapshot: &Snapshot, read_only: bool) -> Result<()> {
     use std::os::unix::fs::MetadataExt;
     check_dir(dir)?;
     for spec in &snapshot.files {
@@ -156,7 +163,7 @@ fn prepare_files(dir: &Path, snapshot: &Snapshot) -> Result<()> {
         }
         match path.symlink_metadata() {
             Ok(meta) => ensure!(
-                meta.is_file() && meta.nlink() == 1,
+                meta.is_file() && (read_only || meta.nlink() == 1),
                 "Invalid existing file ({})",
                 path.display()
             ),
@@ -223,7 +230,23 @@ impl Job {
         Ok(())
     }
 
+    pub fn weights_dir(&self) -> PathBuf {
+        if self.shared {
+            self.dir.join("snapshots").join(&self.snapshot.commit)
+        } else {
+            self.dir.join("weights")
+        }
+    }
+
     pub fn torrent_file(&self) -> PathBuf {
+        if self.shared {
+            return self.dir.join("torrents").join(format!(
+                "{}-{}-{}.torrent",
+                self.snapshot.repo.replace('/', "--"),
+                &self.snapshot.commit[..8],
+                self.id
+            ));
+        }
         self.dir.join(format!(
             "{}-{}.torrent",
             self.snapshot.repo.replace('/', "--"),
@@ -246,19 +269,29 @@ impl Job {
     ) -> Result<()> {
         self.snapshot.validate()?;
         check_dir(&self.dir).context("The transfer folder is unavailable")?;
-        let final_dir = self.dir.join("weights");
+        let final_dir = self.weights_dir();
         let incoming = self.dir.join(".partial");
         let net = Network {
             public: self.public,
             peer: self.peer,
         };
         let mut source = None;
-        let exists = final_dir.try_exists()?;
-        if !exists {
+        let exists = !self.shared && final_dir.try_exists()?;
+        let cache = if self.shared {
+            Some(Cache::prepare(self, hub, &progress).await?)
+        } else {
+            None
+        };
+        let mut files = if let Some(cache) = &cache {
+            cache.files.clone()
+        } else if exists {
+            prepare_files(&final_dir, &self.snapshot, true)?;
+            Files::in_dir(&self.snapshot, &final_dir, true)
+        } else {
             if !incoming.try_exists()? {
                 fs::create_dir(&incoming).await?
             }
-            prepare_files(&incoming, &self.snapshot)?;
+            prepare_files(&incoming, &self.snapshot, false)?;
             if self.mode == Mode::Http {
                 progress.lock().unwrap().phase = Phase::Downloading;
                 hub.download(&self.snapshot, &incoming, |done, received| {
@@ -267,17 +300,22 @@ impl Job {
                     p.http += received;
                 })
                 .await?;
-            } else {
-                let mut torrent = read_torrent(&self.source_file(library)).await?;
-                torrent.matches(&self.snapshot)?;
-                torrent.replace_trackers(settings.borrow_and_update().trackers.clone());
+            }
+            Files::in_dir(&self.snapshot, &incoming, false)
+        };
+
+        if self.mode != Mode::Http && !exists {
+            let mut torrent = read_torrent(&self.source_file(library)).await?;
+            torrent.matches(&self.snapshot)?;
+            torrent.replace_trackers(settings.borrow_and_update().trackers.clone());
+            if files.entries.iter().any(|f| !f.read_only) {
                 let role = if self.mode == Mode::Hybrid {
                     Role::Hybrid
                 } else {
                     Role::Peers
                 };
                 let mut swarm =
-                    Swarm::open(hub, &self.snapshot, &torrent, &incoming, role, net).await?;
+                    Swarm::open(hub, &self.snapshot, &torrent, &files, role, net).await?;
                 let (prior_http, prior_bt) = {
                     let p = progress.lock().unwrap();
                     (p.http, p.bt)
@@ -331,10 +369,8 @@ impl Job {
                     }
                     sleep(Duration::from_millis(200)).await;
                 }
-                source = Some(torrent);
             }
-        } else {
-            prepare_files(&final_dir, &self.snapshot)?;
+            source = Some(torrent);
         }
         {
             let mut p = progress.lock().unwrap();
@@ -345,15 +381,14 @@ impl Job {
             p.message = None;
             p.transferred = self.snapshot.total();
         }
-        let dir = if exists { &final_dir } else { &incoming };
-        let result = Torrent::verify(&self.snapshot, dir, |n| {
+        let result = Torrent::verify_files(&self.snapshot, &files, |n| {
             progress.lock().unwrap().checked = n
         })
         .await;
         let mut torrent = match result {
             Ok(t) => t,
             Err(error) => {
-                if !exists && self.mode == Mode::Http {
+                if !self.shared && !exists && self.mode == Mode::Http {
                     // Keep the failed copy for diagnosis. A retry must not resume from a bad EOF.
                     let failed = self
                         .dir
@@ -371,8 +406,11 @@ impl Job {
                 "The downloaded weights do not match the source torrent"
             )
         }
-        if !exists {
-            fs::rename(&incoming, &final_dir).await?
+        if let Some(cache) = cache {
+            files = cache.publish(self)?;
+        } else if !exists {
+            fs::rename(&incoming, &final_dir).await?;
+            files = Files::in_dir(&self.snapshot, &final_dir, true);
         }
         let mut current = loop {
             let latest = settings.borrow_and_update().clone();
@@ -397,8 +435,7 @@ impl Job {
         }
 
         // A new session only uploads after both the Hub digest and all pieces passed.
-        let mut swarm =
-            Swarm::open(hub, &self.snapshot, &torrent, &final_dir, Role::Seed, net).await?;
+        let mut swarm = Swarm::open(hub, &self.snapshot, &torrent, &files, Role::Seed, net).await?;
         let prior_upload = progress.lock().unwrap().uploaded;
         let started = Instant::now();
         let previous_ms = time.millis;

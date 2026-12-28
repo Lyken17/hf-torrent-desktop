@@ -1,12 +1,12 @@
-//! One cancellable rqbit session per job, scoped to its own directory and port.
+//! One cancellable rqbit session per job, with its own file selection and port.
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    path::Path,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
+use librqbit::storage::StorageFactoryExt;
 use librqbit::{
     AddTorrent, AddTorrentOptions, DhtSessionConfig, ListenerOptions, ManagedTorrent,
     PeerConnectionOptions, Session, SessionOptions, TorrentStatsState,
@@ -19,6 +19,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use crate::{
     hub::{Hub, Snapshot},
     metainfo::Torrent,
+    storage::Files,
     webseed::{Counters, WebSeed},
 };
 
@@ -99,23 +100,24 @@ impl Swarm {
         hub: &Hub,
         snapshot: &Snapshot,
         torrent: &Torrent,
-        dir: &Path,
+        files: &Files,
         role: Role,
         net: Network,
     ) -> Result<Self> {
-        Self::open_with_options(hub, snapshot, torrent, dir, role, net.peer, net.options()).await
+        Self::open_with_options(hub, snapshot, torrent, files, role, net.peer, net.options()).await
     }
 
     pub async fn open_with_options(
         hub: &Hub,
         snapshot: &Snapshot,
         torrent: &Torrent,
-        dir: &Path,
+        files: &Files,
         role: Role,
         peer: Option<SocketAddr>,
         options: SessionOptions,
     ) -> Result<Self> {
         torrent.matches(snapshot)?;
+        let dir = &files.root;
         let cancel = CancellationToken::new();
         let guard = cancel.clone().drop_guard();
         let id = librqbit::generate_azereus_style(*b"HF", (0, 1, 0, 0));
@@ -140,6 +142,7 @@ impl Swarm {
                 snapshot: snapshot.clone(),
                 client_id: id.0,
                 counters: counters.clone(),
+                files: files.clone(),
             });
             let count = (torrent.info.pieces.len() / 20).min(3);
             for i in 0..count {
@@ -159,6 +162,7 @@ impl Swarm {
                                 .context("The download path must use UTF-8")?
                                 .into(),
                         ),
+                        storage_factory: Some(files.clone().boxed()),
                         overwrite: true,
                         initial_peers: Some(peers),
                         disable_trackers,
@@ -233,7 +237,8 @@ impl Swarm {
         if let Some(e) = stats.error {
             anyhow::bail!("BitTorrent transfer failed ({e})")
         }
-        let http = self.counters.delivered.load(Ordering::Relaxed);
+        let delivered = self.counters.delivered.load(Ordering::Relaxed);
+        let http = self.counters.http.load(Ordering::Relaxed);
         let (peers, bt) = stats
             .live
             .map(|live| {
@@ -242,7 +247,7 @@ impl Swarm {
                         .peer_stats
                         .live
                         .saturating_sub(self.counters.live.load(Ordering::Relaxed)),
-                    live.snapshot.fetched_bytes.saturating_sub(http),
+                    live.snapshot.fetched_bytes.saturating_sub(delivered),
                 )
             })
             .unwrap_or_default();

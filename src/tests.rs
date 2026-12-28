@@ -6,7 +6,13 @@ use anyhow::Result;
 use std::path::Path;
 use tokio::fs;
 
+mod cache;
 mod trackers;
+
+fn test_files(snapshot: &Snapshot, dir: &Path, read_only: bool) -> Result<crate::storage::Files> {
+    crate::job::prepare_files(dir, snapshot, read_only)?;
+    Ok(crate::storage::Files::in_dir(snapshot, dir, read_only))
+}
 
 const OPT_SHA: &str = "2d74da6615135c58cf3cf9ad4cb11e7c613ff9e55fe658a47ab83b6c8d1174a9";
 const OPT_COMMIT: &str = "27dcfa74d334bc871f3234de431e71c6eeba5dd6";
@@ -97,7 +103,15 @@ async fn wait_download(swarm: &Swarm, seconds: u64) -> Result<Stats> {
 }
 
 async fn transfer_twice(hub: &Hub, model: &Snapshot, torrent: &Torrent, dir: &Path) -> Result<()> {
-    let seeder = Swarm::open(hub, model, torrent, dir, Role::Seed, Network::default()).await?;
+    let seeder = Swarm::open(
+        hub,
+        model,
+        torrent,
+        &test_files(model, dir, true)?,
+        Role::Seed,
+        Network::default(),
+    )
+    .await?;
     assert_eq!(seeder.tracker_count(), 91);
     println!("seed {:?}", seeder.address());
     for n in 1..=2 {
@@ -106,7 +120,7 @@ async fn transfer_twice(hub: &Hub, model: &Snapshot, torrent: &Torrent, dir: &Pa
             hub,
             model,
             torrent,
-            dest.path(),
+            &test_files(model, dest.path(), false)?,
             Role::Peers,
             Network {
                 peer: Some(seeder.address()),
@@ -158,7 +172,7 @@ async fn opt_webseed() -> Result<()> {
         &hub,
         &model,
         &torrent,
-        dir.path(),
+        &test_files(&model, dir.path(), false)?,
         Role::Hybrid,
         Network::default(),
     )
@@ -231,7 +245,7 @@ async fn webseed_crosses_files_and_handles_one_byte() -> Result<()> {
         &hub,
         &model,
         &torrent,
-        dir.path(),
+        &test_files(&model, dir.path(), false)?,
         Role::Hybrid,
         Network::default(),
     )
@@ -280,14 +294,22 @@ async fn direct_resume_and_invalid_source() -> Result<()> {
 }
 
 async fn hybrid(hub: Hub, dir: &Path, model: Snapshot, torrent: Torrent) -> Result<()> {
-    let sender = Swarm::open(&hub, &model, &torrent, dir, Role::Seed, Network::default()).await?;
+    let sender = Swarm::open(
+        &hub,
+        &model,
+        &torrent,
+        &test_files(&model, dir, true)?,
+        Role::Seed,
+        Network::default(),
+    )
+    .await?;
     sender.throttle_upload(4 * 1024 * 1024);
     let output = tempfile::tempdir()?;
     let receiver = Swarm::open(
         &hub,
         &model,
         &torrent,
-        output.path(),
+        &test_files(&model, output.path(), false)?,
         Role::Hybrid,
         Network {
             peer: Some(sender.address()),
@@ -335,6 +357,7 @@ use serde_json::{Value, json};
 
 fn test_job(snapshot: Snapshot, dir: &Path, mode: Mode) -> Job {
     Job {
+        shared: false,
         id: crate::engine::next_id(),
         snapshot,
         dir: dir.to_owned(),
