@@ -518,17 +518,14 @@ impl Actor {
                         "Enter a valid IPv4 address and a nonzero port"
                     )
                 }
-                // A new multi-file selection can use several different swarms. Imported
-                // torrents and peer-only requests still require an exact file list.
+                // Imported torrents stay pinned. Otherwise search local metadata
+                // for any selection without an exact bundled torrent.
                 let exact = selected
                     .sources
                     .into_iter()
                     .find(|t| t.matches(&snapshot).is_ok());
-                let auto_hybrid = mode == Mode::Hybrid
-                    && !selected.locked
-                    && snapshot.files.len() > 1
-                    && exact.is_none();
-                let source = if mode != Mode::Http && !auto_hybrid {
+                let auto_sources = mode != Mode::Http && !selected.locked && exact.is_none();
+                let source = if mode != Mode::Http && !auto_sources {
                     let mut t = exact.context("Import a torrent for the selected weights first")?;
                     t.replace_trackers(self.preferences.borrow().trackers.clone());
                     Some(t.encode()?)
@@ -545,7 +542,7 @@ impl Actor {
                 )?;
                 let job = Job {
                     shared: true,
-                    auto_hybrid,
+                    auto_sources,
                     id: id.clone(),
                     snapshot,
                     dir,

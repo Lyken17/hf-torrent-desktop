@@ -37,8 +37,8 @@ pub struct Job {
     pub dir: PathBuf,
     #[serde(default)]
     pub shared: bool,
-    #[serde(default)]
-    pub auto_hybrid: bool,
+    #[serde(default, alias = "auto_hybrid")]
+    pub auto_sources: bool,
     pub mode: Mode,
     pub public: bool,
     pub seed: bool,
@@ -262,8 +262,7 @@ impl Job {
         self.run_configured(hub, library, progress, settings).await
     }
 
-    // A selection can be a complete transfer or one part of a larger Hybrid
-    // transfer. Only the parent exports a torrent and starts seeding.
+    // Only the parent of a split transfer exports a torrent and starts seeding.
     pub(crate) async fn download(
         &self,
         hub: &Hub,
@@ -280,8 +279,11 @@ impl Job {
         };
         let mut source = None;
         let exists = !self.shared && final_dir.try_exists()?;
+        // A peer-only selection may include files without torrent metadata
+        // if all of those files are already available and verified locally.
+        let cache_only = self.auto_sources && self.mode == Mode::Peers && candidate.is_none();
         let cache = if self.shared {
-            Some(Cache::prepare(self, hub, progress).await?)
+            Some(Cache::prepare(self, hub, progress, cache_only).await?)
         } else {
             None
         };
@@ -307,7 +309,7 @@ impl Job {
             Files::in_dir(&self.snapshot, &incoming, false)
         };
 
-        if self.mode != Mode::Http && !exists {
+        if self.mode != Mode::Http && !exists && !cache_only {
             let mut torrent = match candidate {
                 Some(torrent) => torrent,
                 None => read_torrent(&self.source_file(library)).await?,
@@ -430,12 +432,12 @@ impl Job {
     ) -> Result<()> {
         self.snapshot.validate()?;
         check_dir(&self.dir).context("The transfer folder is unavailable")?;
-        let (mut torrent, files) = if self.auto_hybrid {
+        let (mut torrent, files) = if self.auto_sources {
             ensure!(
-                self.shared && self.mode == Mode::Hybrid && self.snapshot.files.len() > 1,
-                "Invalid multi-file Hybrid transfer"
+                self.shared && self.mode != Mode::Http,
+                "Invalid automatic torrent selection"
             );
-            crate::hybrid::download(self, hub, library, &progress, settings.clone()).await?
+            crate::sources::download(self, hub, library, &progress, settings.clone()).await?
         } else {
             self.download(hub, library, &progress, settings.clone(), None)
                 .await?

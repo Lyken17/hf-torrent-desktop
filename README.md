@@ -37,15 +37,17 @@ Enter a **Model ID** and a **Revision** (branch, tag, or full commit ID), then c
 
 HF Torrent lists public weight files with LFS SHA-256 digests from the Hub API. It downloads only the weights you select. To run the model locally, obtain any required configuration files, tokenizer, or vocabulary separately.
 
+**New Download** offers the same three modes for one file or several. Adding or removing files keeps your selected mode.
+
 | Download mode | How it works |
 | --- | --- |
-| Hybrid | Connect to BitTorrent peers first, then use the Hugging Face WebSeed alongside them to fill in missing pieces. |
+| Hybrid | Connect to BitTorrent peers first, then use the Hugging Face WebSeed to fill in missing pieces. Download files without a matching torrent over HTTPS. |
 | HTTPS | Download directly from Hugging Face. Interrupted transfers resume from the size of the partial file. Use this mode to create the first torrent for a set of weights. |
-| BitTorrent Only | Download weights exclusively from peers. If no peers are available, choose **Enable WebSeed** in the transfer menu to switch to Hybrid. |
+| BitTorrent Only | Reuse verified local files and download missing weights exclusively from peers. Each missing file needs a matching torrent. If no peers are available, the transfer waits. |
 
-**Hybrid** is available for every multi-file selection. HF Torrent looks for an exact torrent first, then for torrents covering separate subsets of the selected files. It checks bundled samples, exports in the repository cache, and previously managed transfers and imports. Each torrent must match the repository, commit, paths, and file sizes. The app uses one swarm at a time alongside direct HTTPS downloads for files outside those swarms. The transfer view combines their traffic and progress.
+Both **Hybrid** and **BitTorrent Only** look for an exact torrent first, then for torrents covering separate subsets of the selection. HF Torrent checks bundled samples, exports in the repository cache, and previously managed transfers and imports. Each torrent must match the repository, commit, paths, and file sizes. The app uses one swarm at a time and combines traffic and progress in one transfer.
 
-If no matching torrent is available, Hybrid downloads the selected files over HTTPS. There is no public torrent index. Import a matching HF Torrent file to join a specific swarm or to use **BitTorrent Only** for a selection outside the bundled examples. Even in BitTorrent Only mode, the app retrieves a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
+There is no public torrent index. If **BitTorrent Only** reports a file without a matching torrent, import a matching HF Torrent file and retry. To allow HTTPS downloads, choose **Enable WebSeed** in the transfer menu to switch to Hybrid. All modes retrieve a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
 
 After verification the app creates one torrent for the full selection. Its piece hashes follow the combined file order, including pieces that span file boundaries. Seeding uses this combined torrent.
 

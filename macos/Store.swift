@@ -151,7 +151,7 @@ final class Store: ObservableObject {
     @Published var repo = "facebook/opt-125m"
     @Published var revision = "main"
     @Published var paths = Set<String>()
-    @Published private var preferredMode = "hybrid"
+    @Published var mode = "hybrid"
     @Published var seed = true
     @Published var discovery = true
     @Published var peer = ""
@@ -225,14 +225,6 @@ final class Store: ObservableObject {
     var hasTorrent: Bool {
         guard let preview = state.preview, !paths.isEmpty else { return false }
         return preview.torrentFiles.contains { Set($0) == paths }
-    }
-    var canUseHybrid: Bool { hasTorrent || paths.count > 1 }
-    var mode: String {
-        get {
-            guard canUseHybrid else { return "http" }
-            return preferredMode == "peers" && !hasTorrent ? "hybrid" : preferredMode
-        }
-        set { preferredMode = newValue }
     }
     var validSelection: Bool {
         previewID == state.preview?.id && lastQuery == query && !state.busy && !paths.isEmpty

@@ -370,7 +370,7 @@ use serde_json::{Value, json};
 fn test_job(snapshot: Snapshot, dir: &Path, mode: Mode) -> Job {
     Job {
         shared: false,
-        auto_hybrid: false,
+        auto_sources: false,
         id: crate::engine::next_id(),
         snapshot,
         dir: dir.to_owned(),
@@ -388,7 +388,7 @@ async fn until(engine: &Engine, phase: &str) -> Result<Value> {
         let view: Value = serde_json::from_str(&engine.poll())?;
         let status = &view["rows"][0]["progress"];
         anyhow::ensure!(
-            view["error"].is_null() && status["phase"] != "failed",
+            view["error"].is_null() && (phase == "failed" || status["phase"] != "failed"),
             "{view}"
         );
         if status["phase"] == phase || (phase == "removed" && view["rows"] == json!([])) {

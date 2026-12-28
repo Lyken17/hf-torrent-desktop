@@ -243,7 +243,7 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub async fn prepare(job: &Job, hub: &Hub, progress: &Meter) -> Result<Self> {
+    pub async fn prepare(job: &Job, hub: &Hub, progress: &Meter, cache_only: bool) -> Result<Self> {
         let blobs = job.dir.join("blobs");
         let lock_root = job
             .dir
@@ -299,6 +299,11 @@ impl Cache {
                 || (!blob.exists() && import_legacy(&legacy, spec, blob).await?)
             {
                 reused += spec.size;
+            } else if cache_only {
+                bail!(
+                    "No matching torrent for {}. Import a matching torrent and retry, or choose Enable WebSeed to allow HTTPS.",
+                    spec.path
+                );
             } else if job.mode == Mode::Http {
                 if !incoming.try_exists()? {
                     resume_prefix(&legacy, &job.snapshot.commit, spec, &incoming, None).await?;

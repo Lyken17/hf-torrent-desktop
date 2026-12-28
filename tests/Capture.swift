@@ -95,10 +95,17 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     guard store.mode == "http" else { exit(17) }
     store.mode = "hybrid"
     await save("new")
+    store.mode = "peers"
     store.paths.insert("tf_model.h5")
-    guard !store.hasTorrent, store.mode == "hybrid" else { exit(18) }
+    guard !store.hasTorrent, store.mode == "peers" else { exit(18) }
     await save("multi")
-    store.paths.remove("tf_model.h5")
+    store.paths = ["tf_model.h5"]
+    guard !store.hasTorrent, store.mode == "peers" else { exit(20) }
+    await save("single")
+    store.paths = ["pytorch_model.bin", "flax_model.msgpack"]
+    guard store.hasTorrent, store.mode == "peers" else { exit(21) }
+    store.mode = "hybrid"
+    print("PASS same download modes for single and multiple files")
     if ProcessInfo.processInfo.environment["HF_QA_MULTI"] == "yes" {
         store.discovery = false
         store.seed = false

@@ -9,6 +9,7 @@ async fn start(
     root: &Path,
     library: &Path,
     model: &Snapshot,
+    mode: Mode,
     peer: Option<SocketAddr>,
 ) -> Result<Engine> {
     let siblings: Vec<_> = model
@@ -44,18 +45,18 @@ async fn start(
     engine.send(
         &json!({
             "kind":"start", "preview":preview, "paths":paths, "folder": root,
-            "mode":"hybrid", "seed": false, "public":false, "peer":peer.map(|addr|addr.to_string())
+            "mode":mode, "seed": false, "public":false, "peer":peer.map(|addr|addr.to_string())
         })
         .to_string(),
     );
     Ok(engine)
 }
 
-async fn check_export(engine: &Engine, expected: &Torrent) -> Result<()> {
+async fn check_export(engine: &Engine, expected: &Torrent, mode: Mode) -> Result<()> {
     let state: Value = serde_json::from_str(&engine.poll())?;
     assert_eq!(state["rows"].as_array().unwrap().len(), 1);
     let row = &state["rows"][0];
-    assert_eq!(row["job"]["mode"], "hybrid");
+    assert_eq!(row["job"]["mode"], json!(mode));
     let export = Path::new(row["torrent_file"].as_str().unwrap());
     assert_eq!(fs::read(export).await?, expected.encode()?);
     assert_eq!(export.parent().unwrap().read_dir()?.count(), 1);
@@ -85,20 +86,21 @@ async fn hybrid_combines_a_peer_subset_and_http_in_one_restartable_job() -> Resu
         root.path(),
         library.path(),
         &model,
+        Mode::Hybrid,
         Some(seed.address()),
     )
     .await?;
     let p = until(&engine, "ready").await?;
     assert_eq!(p["bt"], subset.total());
     assert_eq!(p["http"], model.total() - subset.total());
-    check_export(&engine, &combined).await?;
+    check_export(&engine, &combined, Mode::Hybrid).await?;
     drop(engine);
     drop(seed);
     let restored = Engine::new(library.path().to_owned(), Hub::at("http://127.0.0.1:1/")?)?;
     let p = until(&restored, "ready").await?;
     assert_eq!(p["bt"], 0);
     assert_eq!(p["http"], 0);
-    check_export(&restored, &combined).await
+    check_export(&restored, &combined, Mode::Hybrid).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -111,11 +113,19 @@ async fn hybrid_uses_https_when_no_torrent_matches_the_commit() -> Result<()> {
     let expected = Torrent::verify(&model, source.path(), |_| {}).await?;
     fs::write(library.path().join("stale.source"), stale.encode()?).await?;
     fs::write(library.path().join("invalid.source"), b"bad").await?;
-    let engine = start(source.path(), root.path(), library.path(), &model, None).await?;
+    let engine = start(
+        source.path(),
+        root.path(),
+        library.path(),
+        &model,
+        Mode::Hybrid,
+        None,
+    )
+    .await?;
     let p = until(&engine, "ready").await?;
     assert_eq!(p["bt"], 0);
     assert_eq!(p["http"], model.total());
-    check_export(&engine, &expected).await
+    check_export(&engine, &expected, Mode::Hybrid).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -153,6 +163,7 @@ async fn hybrid_prefers_the_full_torrent_and_rechecks_a_legacy_http_prefix() -> 
         root.path(),
         library.path(),
         &model,
+        Mode::Hybrid,
         Some(seed.address()),
     )
     .await?;
@@ -160,7 +171,111 @@ async fn hybrid_prefers_the_full_torrent_and_rechecks_a_legacy_http_prefix() -> 
     assert_eq!(p["http"], 0);
     assert_eq!(p["bt"], model.total() - PIECE as u64);
     assert_eq!(fs::metadata(old).await?.len(), PIECE as u64 + 45);
-    check_export(&engine, &combined).await
+    check_export(&engine, &combined, Mode::Hybrid).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn peers_only_reuses_a_cached_file_and_fetches_the_other_from_a_peer() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let (model, combined) = fixture(source.path(), &[888, PIECE + 47]).await?;
+    let cached = &model.files[0];
+    let repo = repository(&root.path().canonicalize()?, &model, None)?;
+    let blobs = repo.join("blobs");
+    fs::create_dir(&blobs).await?;
+    fs::copy(source.path().join(&cached.path), blobs.join(&cached.sha256)).await?;
+
+    let subset = model.select(&[model.files[1].path.clone()])?;
+    let torrent = Torrent::verify(&subset, source.path(), |_| {}).await?;
+    fs::write(library.path().join("subset.source"), torrent.encode()?).await?;
+    let seed = Swarm::open(
+        &Hub::new()?,
+        &subset,
+        &torrent,
+        &test_files(&subset, source.path(), true)?,
+        Role::Seed,
+        Network::default(),
+    )
+    .await?;
+    let engine = start(
+        source.path(),
+        root.path(),
+        library.path(),
+        &model,
+        Mode::Peers,
+        Some(seed.address()),
+    )
+    .await?;
+    let p = until(&engine, "ready").await?;
+    assert_eq!(p["reused"], cached.size);
+    assert_eq!(p["bt"], subset.total());
+    assert_eq!(p["http"], 0);
+    check_export(&engine, &combined, Mode::Peers).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn peers_only_requires_coverage_until_the_user_enables_webseed() -> Result<()> {
+    for sizes in [&[43][..], &[43, 2048][..]] {
+        let source = tempfile::tempdir()?;
+        let root = tempfile::tempdir()?;
+        let library = tempfile::tempdir()?;
+        let (model, expected) = fixture(source.path(), sizes).await?;
+        if sizes.len() > 1 {
+            // The first file has a torrent but no seeder. Report the missing
+            // metadata for the second file before waiting for the first.
+            let first = model.select(&[model.files[0].path.clone()])?;
+            let torrent = Torrent::verify(&first, source.path(), |_| {}).await?;
+            fs::write(library.path().join("first.source"), torrent.encode()?).await?;
+        }
+        let engine = start(
+            source.path(),
+            root.path(),
+            library.path(),
+            &model,
+            Mode::Peers,
+            None,
+        )
+        .await?;
+        let p = until(&engine, "failed").await?;
+        let missing = &model.files.last().unwrap().path;
+        assert!(
+            p["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("No matching torrent for {missing}"))
+        );
+        assert_eq!(p["http"], 0);
+        assert_eq!(p["bt"], 0);
+        let view: Value = serde_json::from_str(&engine.poll())?;
+        let job = &view["rows"][0]["job"];
+        assert_eq!(job["mode"], "peers");
+        assert_eq!(
+            Path::new(job["dir"].as_str().unwrap())
+                .join("blobs")
+                .read_dir()?
+                .count(),
+            0
+        );
+
+        engine.send(&json!({"kind":"use_webseed", "id":job["id"]}).to_string());
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let state: Value = serde_json::from_str(&engine.poll()).unwrap();
+                assert!(state["error"].is_null(), "{state}");
+                if state["rows"][0]["job"]["mode"] == "hybrid" {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let p = until(&engine, "ready").await?;
+        assert_eq!(p["http"], model.total());
+        assert_eq!(p["bt"], 0);
+        check_export(&engine, &expected, Mode::Hybrid).await?;
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -203,6 +318,7 @@ async fn opt_multi_hybrid() -> Result<()> {
         root.path(),
         library.path(),
         &model,
+        Mode::Hybrid,
         Some(seed.address()),
     )
     .await?;
@@ -217,7 +333,7 @@ async fn opt_multi_hybrid() -> Result<()> {
     assert!(p["bt"].as_u64().unwrap() > 0);
     assert!(p["http"].as_u64().unwrap() > 0);
     assert_eq!(p["reused"], 0);
-    check_export(&engine, &combined).await?;
+    check_export(&engine, &combined, Mode::Hybrid).await?;
     let target = repository(&root.path().canonicalize()?, &model, None)?;
     assert_eq!(target.join("blobs").read_dir()?.count(), 2);
     drop(engine);
@@ -243,7 +359,15 @@ async fn opt_multi_hybrid() -> Result<()> {
     output.flush().await?;
     drop(output);
     fs::remove_file(source.path().join("weights").join(WEIGHT)).await?;
-    let resumed = start(source.path(), other.path(), jobs.path(), &model, None).await?;
+    let resumed = start(
+        source.path(),
+        other.path(),
+        jobs.path(),
+        &model,
+        Mode::Hybrid,
+        None,
+    )
+    .await?;
     let p = until(&resumed, "ready").await?;
     println!(
         "Resumed pair: reused {}, BT {}, WebSeed {}",
@@ -255,5 +379,5 @@ async fn opt_multi_hybrid() -> Result<()> {
         p["http"],
         model.files[0].size - prefix / PIECE as u64 * PIECE as u64
     );
-    check_export(&resumed, &combined).await
+    check_export(&resumed, &combined, Mode::Hybrid).await
 }

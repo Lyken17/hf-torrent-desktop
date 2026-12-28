@@ -1,4 +1,4 @@
-//! Resolve a new multi-file selection into disjoint torrents and an HTTPS remainder.
+//! Match selections to disjoint torrents. Only Hybrid can fetch uncovered weights over HTTPS.
 //! Only the parent job is persisted, exported and seeded.
 use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 
@@ -29,10 +29,9 @@ impl Part {
     ) -> Result<(Torrent, Files)> {
         let job = Job {
             snapshot: self.snapshot,
-            mode: if self.source.is_some() {
-                Mode::Hybrid
-            } else {
-                Mode::Http
+            mode: match (parent.mode, &self.source) {
+                (Mode::Hybrid, None) => Mode::Http,
+                (mode, _) => mode,
             },
             ..parent.clone()
         };
@@ -139,7 +138,7 @@ pub async fn download(
     if parts.len() == 1 {
         let mut part = parts.pop().unwrap();
         part.progress = progress.clone();
-        if part.source.is_none() {
+        if job.mode == Mode::Hybrid && part.source.is_none() {
             progress.lock().unwrap().message =
                 Some("No matching torrents found. Using HTTPS for the selected files.".into());
         }
@@ -153,12 +152,19 @@ pub async fn download(
     };
     // Keep just one active swarm (one tracker list) alongside the direct
     // download. Dropping this future on pause cancels both paths.
-    let direct = parts
+    let mut remainder = parts
         .last()
         .is_some_and(|p| p.source.is_none())
         .then(|| parts.pop().unwrap());
+    // Check coverage before contacting peers. A missing torrent should
+    // explain how to proceed even when the other swarms have no seeders.
+    if job.mode == Mode::Peers
+        && let Some(local) = remainder.take()
+    {
+        local.fetch(job, hub, library, settings.clone()).await?;
+    }
     let https = async {
-        if let Some(part) = direct {
+        if let Some(part) = remainder {
             part.fetch(job, hub, library, settings.clone()).await?;
         }
         Ok::<_, anyhow::Error>(())

@@ -146,13 +146,11 @@ struct NewDownload: View {
                     HStack {
                         Label("Download Mode", systemImage: "arrow.down.circle")
                         Spacer()
-                        if store.canUseHybrid {
-                            Picker("Download Mode", selection: $store.mode) {
-                                Text("Hybrid").tag("hybrid")
-                                Text("HTTPS").tag("http")
-                                if store.hasTorrent { Text("BitTorrent Only").tag("peers") }
-                            }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                        } else { CapsuleLabel(title: "HTTPS") }
+                        Picker("Download Mode", selection: $store.mode) {
+                            Text("Hybrid").tag("hybrid")
+                            Text("HTTPS").tag("http")
+                            Text("BitTorrent Only").tag("peers")
+                        }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                     Text(modeDescription).font(.callout).foregroundStyle(.secondary)
                 }.padding(.horizontal, 16).padding(.vertical, 13)
@@ -199,11 +197,12 @@ struct NewDownload: View {
     }
 
     private var modeDescription: String {
-        if !store.canUseHybrid { return "Download from Hugging Face and create a torrent, or import a matching torrent to use BitTorrent." }
         switch store.mode {
         case "hybrid" where !store.hasTorrent:
             return "Use peers and WebSeed for files with matching torrents. Download other files over HTTPS."
         case "hybrid": return "Connect to peers first, then use the Hugging Face WebSeed to fill in missing pieces."
+        case "peers" where !store.hasTorrent:
+            return "Each missing file needs a matching torrent. Weights come only from peers, with no HTTPS fallback."
         case "peers": return "Download weights from BitTorrent peers only. The transfer waits until a peer is available."
         default: return "Download weights directly from Hugging Face and create a torrent to share."
         }

@@ -1,10 +1,10 @@
 mod cache;
 mod engine;
 mod hub;
-mod hybrid;
 mod job;
 mod metainfo;
 mod settings;
+mod sources;
 mod storage;
 mod swarm;
 mod webseed;
