@@ -7,6 +7,7 @@ use std::path::Path;
 use tokio::fs;
 
 mod cache;
+mod multi;
 mod trackers;
 
 fn test_files(snapshot: &Snapshot, dir: &Path, read_only: bool) -> Result<crate::storage::Files> {
@@ -58,7 +59,7 @@ use super::{
 };
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     time::{Duration, Instant, sleep, timeout},
 };
@@ -199,8 +200,15 @@ async fn origin(root: &Path, wrong_range: bool) -> Result<Hub> {
                 let mut buf = BufReader::new(socket);
                 let mut line = String::new();
                 buf.read_line(&mut line).await.unwrap();
-                let name = line.split(' ').nth(1).unwrap().rsplit('/').next().unwrap();
-                let bytes = fs::read(base.join("weights").join(name)).await.unwrap();
+                let target = line.split(' ').nth(1).unwrap();
+                let path = if target.starts_with("/api/models/") {
+                    base.join("model.json")
+                } else {
+                    base.join("weights")
+                        .join(target.rsplit('/').next().unwrap())
+                };
+                let mut file = fs::File::open(path).await.unwrap();
+                let size = file.metadata().await.unwrap().len() as usize;
                 let mut range = None;
                 loop {
                     line.clear();
@@ -219,16 +227,20 @@ async fn origin(root: &Path, wrong_range: bool) -> Result<Hub> {
                         ));
                     }
                 }
-                let (start, end) = range.unwrap_or((0, bytes.len() - 1));
+                let (start, end) = range.unwrap_or((0, size - 1));
                 let first = if wrong_range { start + 1 } else { start };
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    bytes.len(),
+                    size,
                     end - start + 1
                 );
                 let mut socket = buf.into_inner();
                 socket.write_all(header.as_bytes()).await.unwrap();
-                let _ = socket.write_all(&bytes[start..=end]).await;
+                file.seek(std::io::SeekFrom::Start(start as u64))
+                    .await
+                    .unwrap();
+                let _ =
+                    tokio::io::copy(&mut file.take((end - start + 1) as u64), &mut socket).await;
             });
         }
     });
@@ -358,6 +370,7 @@ use serde_json::{Value, json};
 fn test_job(snapshot: Snapshot, dir: &Path, mode: Mode) -> Job {
     Job {
         shared: false,
+        auto_hybrid: false,
         id: crate::engine::next_id(),
         snapshot,
         dir: dir.to_owned(),

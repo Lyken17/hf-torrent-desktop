@@ -1,6 +1,7 @@
 mod cache;
 mod engine;
 mod hub;
+mod hybrid;
 mod job;
 mod metainfo;
 mod settings;

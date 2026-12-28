@@ -29,7 +29,7 @@ struct Preview: Decodable {
     let id: String
     let snapshot: Snapshot
     let locked: Bool
-    let torrentFiles: [String]
+    let torrentFiles: [[String]]
 }
 
 struct Job: Decodable {
@@ -151,7 +151,7 @@ final class Store: ObservableObject {
     @Published var repo = "facebook/opt-125m"
     @Published var revision = "main"
     @Published var paths = Set<String>()
-    @Published var mode = "http"
+    @Published private var preferredMode = "hybrid"
     @Published var seed = true
     @Published var discovery = true
     @Published var peer = ""
@@ -224,7 +224,15 @@ final class Store: ObservableObject {
 
     var hasTorrent: Bool {
         guard let preview = state.preview, !paths.isEmpty else { return false }
-        return Set(preview.torrentFiles) == paths
+        return preview.torrentFiles.contains { Set($0) == paths }
+    }
+    var canUseHybrid: Bool { hasTorrent || paths.count > 1 }
+    var mode: String {
+        get {
+            guard canUseHybrid else { return "http" }
+            return preferredMode == "peers" && !hasTorrent ? "hybrid" : preferredMode
+        }
+        set { preferredMode = newValue }
     }
     var validSelection: Bool {
         previewID == state.preview?.id && lastQuery == query && !state.busy && !paths.isEmpty
@@ -269,10 +277,10 @@ final class Store: ObservableObject {
                         lastQuery = query
                     }
                     let safetensors = p.snapshot.files.map(\.path).filter { $0.hasSuffix(".safetensors") }
-                    if !p.torrentFiles.isEmpty { paths = Set(p.torrentFiles) }
+                    if let first = p.torrentFiles.first { paths = Set(first) }
                     else if !safetensors.isEmpty { paths = Set(safetensors) }
                     else { paths = Set(p.snapshot.files.prefix(1).map(\.path)) }
-                    mode = p.torrentFiles.isEmpty ? "http" : "hybrid"
+                    mode = "hybrid"
                     previewID = p.id
                 }
                 let active = next.rows.contains { !["ready", "failed", "paused"].contains($0.progress.phase) }
@@ -340,7 +348,7 @@ final class Store: ObservableObject {
         guard let p = state.preview, validSelection, !submitting else { return }
         submitting = true
         send("start", ["preview": p.id, "paths": Array(paths), "folder": directory.path,
-                       "mode": hasTorrent ? mode : "http", "seed": seed,
+                       "mode": mode, "seed": seed,
                        "public": discovery, "peer": mode == "http" ? "" : peer])
     }
 

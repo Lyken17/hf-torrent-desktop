@@ -66,6 +66,13 @@ fn entries(snapshot: &Snapshot) -> Vec<Entry> {
 }
 
 impl Torrent {
+    pub fn bundled() -> Result<[Self; 2]> {
+        Ok([
+            Self::parse(include_bytes!("../samples/opt-125m.torrent"))?,
+            Self::parse(include_bytes!("../samples/opt-125m-pytorch-flax.torrent"))?,
+        ])
+    }
+
     pub fn replace_trackers(&mut self, urls: Vec<String>) {
         self.announce = urls.first().cloned().unwrap_or_default();
         self.announce_list = urls.into_iter().map(|url| vec![url]).collect();
@@ -160,6 +167,14 @@ impl Torrent {
 
     pub async fn inspect(&self, hub: &Hub) -> Result<Snapshot> {
         let full = hub.inspect(self.repo()?, &self.info.name).await?;
+        self.selection(&full)
+    }
+
+    pub fn selection(&self, full: &Snapshot) -> Result<Snapshot> {
+        ensure!(
+            self.repo()? == full.repo && self.info.name == full.commit,
+            "The torrent does not match this model revision"
+        );
         let names: Vec<_> = self.info.files.iter().map(|f| f.path.join("/")).collect();
         let selected = full.select(&names)?;
         self.matches(&selected)?;

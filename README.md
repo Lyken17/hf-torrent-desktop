@@ -21,13 +21,15 @@ The build script selects the SDK for the active Apple toolchain, links the Rust 
 2. Select **Hybrid**, check the destination folder, and click **Start Download**.
 3. After the app verifies the SHA-256 digest, click **Export Torrent…** or use the share button. Other users can import that file to join the same swarm. Keep the files and folder structure in place while seeding.
 
-The sample torrent contains only metadata. It describes the [OPT-125M PyTorch weights](https://huggingface.co/facebook/opt-125m/blob/27dcfa74d334bc871f3234de431e71c6eeba5dd6/pytorch_model.bin), a 250,540,281-byte file split into 60 pieces.
+The bundled torrents contain only metadata. The single-file example describes the [OPT-125M PyTorch weights](https://huggingface.co/facebook/opt-125m/blob/27dcfa74d334bc871f3234de431e71c6eeba5dd6/pytorch_model.bin), a 250,540,281-byte file split into 60 pieces.
 
 | Check | Expected value |
 | --- | --- |
 | Hub commit | `27dcfa74d334bc871f3234de431e71c6eeba5dd6` |
 | SHA-256 | `2d74da6615135c58cf3cf9ad4cb11e7c613ff9e55fe658a47ab83b6c8d1174a9` |
 | BitTorrent info hash | `2ae3c812091737d99c461f9604ddf21200f62800` |
+
+To test a multi-file transfer, select both `pytorch_model.bin` and `flax_model.msgpack` in **New Download**. The app includes a [two-file torrent](samples/opt-125m-pytorch-flax.torrent) for this commit. Its info hash is `9f2cd52b44f9fb78fdb8413c9d40bb63aa0c3b1a`. This selection uses a different swarm from the PyTorch-only sample.
 
 ## Download other models
 
@@ -41,7 +43,11 @@ HF Torrent lists public weight files with LFS SHA-256 digests from the Hub API. 
 | HTTPS | Download directly from Hugging Face. Interrupted transfers resume from the size of the partial file. Use this mode to create the first torrent for a set of weights. |
 | BitTorrent Only | Download weights exclusively from peers. If no peers are available, choose **Enable WebSeed** in the transfer menu to switch to Hybrid. |
 
-Each torrent identifies an exact set of files at a specific commit. The app bundles the OPT-125M example. For any other file set, import a matching HF Torrent file to enable BitTorrent modes. The app has no public torrent index. Even in BitTorrent Only mode, it retrieves a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
+**Hybrid** is available for every multi-file selection. HF Torrent looks for an exact torrent first, then for torrents covering separate subsets of the selected files. It checks bundled samples, exports in the repository cache, and previously managed transfers and imports. Each torrent must match the repository, commit, paths, and file sizes. The app uses one swarm at a time alongside direct HTTPS downloads for files outside those swarms. The transfer view combines their traffic and progress.
+
+If no matching torrent is available, Hybrid downloads the selected files over HTTPS. There is no public torrent index. Import a matching HF Torrent file to join a specific swarm or to use **BitTorrent Only** for a selection outside the bundled examples. Even in BitTorrent Only mode, the app retrieves a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
+
+After verification the app creates one torrent for the full selection. Its piece hashes follow the combined file order, including pieces that span file boundaries. Seeding uses this combined torrent.
 
 HF Torrent supports the BitTorrent v1 multi-file format it generates, with 4 MiB pieces and a Hugging Face WebSeed. It uses TCP over IPv4 for peer connections. Arbitrary third-party torrents, magnet links, browser WebRTC peers, private models, and gated models are unsupported.
 
@@ -63,7 +69,7 @@ models--facebook--opt-125m/
 **Show in Finder** opens the commit snapshot when the transfer finishes. Files in a snapshot are relative symbolic links. Keep the repository tree together and treat the weights as read-only. Editing a linked file changes the shared contents. The **On Disk** hint uses file size. The transfer checks the SHA-256 digest before reuse and reports verified local bytes separately from network traffic.
 
 - Concurrent requests for the same digest wait for the active download. Pausing that transfer releases the file for another request. Independent transfers can keep seeding different file selections at the same time.
-- The HTTP client resumes `blobs/<sha256>.incomplete` by byte offset. BitTorrent rechecks pieces in `.partial/` separately because its files may be preallocated. WebSeed reads cached parts of a mixed piece locally. A BitTorrent peer can send a whole 4 MiB piece that spans a file boundary. The app counts the received bytes and keeps the cached file read-only.
+- The HTTP client resumes `blobs/<sha256>.incomplete` by byte offset. BitTorrent can start with an HTTP partial and rechecks pieces in `.partial/`. HTTP never resumes by the length of a preallocated BitTorrent file. WebSeed reads cached parts of a mixed piece locally. A BitTorrent peer can send a whole 4 MiB piece that spans a file boundary. The app counts the received bytes and keeps the cached file read-only.
 - New transfers also check older `<repo>-<commit prefix>-<transfer suffix>/weights/` folders in the selected destination. A verified file is hard-linked into the cache, so the existing path and current seeds keep working. For HTTP, an older partial from the same commit prefix can supply a starting point. The app copies the prefix before resuming and checks the completed file against the Hub digest. If the digest is wrong, it retries from the beginning.
 
 ## Settings
@@ -116,11 +122,12 @@ cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked
 ```
 
-The following integration tests use the network. Run `opt_http` first to download about 250 MB from Hugging Face into `target/opt-125m/`. Subsequent runs reuse and verify the file. The `opt_reuse` test adds about 250 MB of Flax weights to `target/opt-125m/cache/` on the first run. The WebSeed test downloads another complete copy, and the hybrid test fetches some pieces from the Hub. The HTTPS tracker-list test reads the upstream list. BitTorrent peers stay on loopback throughout the tests.
+The following integration tests use the network. Run `opt_http` first to download about 250 MB from Hugging Face into `target/opt-125m/`. Subsequent runs reuse and verify the file. The `opt_reuse` test adds about 250 MB of Flax weights to `target/opt-125m/cache/` on the first run. Run `opt_multi_hybrid` after `opt_reuse` to test the combined selection using a local seeder and a local HTTP WebSeed with real weights. The WebSeed test downloads another complete copy, and the hybrid test fetches some pieces from the Hub. The HTTPS tracker-list test reads the upstream list. BitTorrent peers stay on loopback throughout the tests.
 
 ```sh
 cargo test --release --locked opt_http -- --ignored --nocapture
 cargo test --release --locked opt_reuse -- --ignored --nocapture
+cargo test --release --locked opt_multi_hybrid -- --ignored --nocapture
 cargo test --release --locked opt_resume_and_create -- --ignored --nocapture
 cargo test --release --locked opt_peers -- --ignored --nocapture
 cargo test --release --locked opt_tracker_discovery -- --ignored --nocapture

@@ -84,9 +84,6 @@ struct NewDownload: View {
             let found = await store.localWeights(for: preview.snapshot)
             if !Task.isCancelled { local = found }
         }
-        .onChange(of: store.paths) { _, _ in
-            if !store.hasTorrent { store.mode = "http" }
-        }
         .onChange(of: store.previewID) { _, _ in filter = "" }
     }
 
@@ -149,11 +146,11 @@ struct NewDownload: View {
                     HStack {
                         Label("Download Mode", systemImage: "arrow.down.circle")
                         Spacer()
-                        if store.hasTorrent {
+                        if store.canUseHybrid {
                             Picker("Download Mode", selection: $store.mode) {
                                 Text("Hybrid").tag("hybrid")
                                 Text("HTTPS").tag("http")
-                                Text("BitTorrent Only").tag("peers")
+                                if store.hasTorrent { Text("BitTorrent Only").tag("peers") }
                             }.labelsHidden().pickerStyle(.segmented).fixedSize()
                         } else { CapsuleLabel(title: "HTTPS") }
                     }
@@ -202,8 +199,10 @@ struct NewDownload: View {
     }
 
     private var modeDescription: String {
-        if !store.hasTorrent { return "Download from Hugging Face and create a torrent, or import a matching torrent to use BitTorrent." }
+        if !store.canUseHybrid { return "Download from Hugging Face and create a torrent, or import a matching torrent to use BitTorrent." }
         switch store.mode {
+        case "hybrid" where !store.hasTorrent:
+            return "Use peers and WebSeed for files with matching torrents. Download other files over HTTPS."
         case "hybrid": return "Connect to peers first, then use the Hugging Face WebSeed to fill in missing pieces."
         case "peers": return "Download weights from BitTorrent peers only. The transfer waits until a peer is available."
         default: return "Download weights directly from Hugging Face and create a torrent to share."

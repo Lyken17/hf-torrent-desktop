@@ -28,6 +28,21 @@ pub struct Files {
 }
 
 impl Files {
+    pub fn blobs(snapshot: &Snapshot, root: &Path) -> Self {
+        let blobs = root.join("blobs");
+        Self {
+            root: root.into(),
+            entries: snapshot
+                .files
+                .iter()
+                .map(|f| DataFile {
+                    path: blobs.join(&f.sha256),
+                    read_only: true,
+                })
+                .collect(),
+        }
+    }
+
     pub fn in_dir(snapshot: &Snapshot, root: &Path, read_only: bool) -> Self {
         Self {
             root: root.into(),

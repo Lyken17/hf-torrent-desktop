@@ -93,9 +93,9 @@ struct Preview {
     id: String,
     snapshot: Snapshot,
     locked: bool,
-    torrent_files: Vec<String>,
+    torrent_files: Vec<Vec<String>>,
     #[serde(skip)]
-    source: Option<Torrent>,
+    sources: Vec<Torrent>,
     #[serde(skip)]
     revision: Option<String>,
 }
@@ -103,20 +103,23 @@ struct Preview {
 impl Preview {
     async fn lookup(hub: &Hub, repo: &str, revision: &str) -> Result<Self> {
         let snapshot = hub.inspect(repo, revision).await?;
-        // Include a tiny, reproducible .torrent so OPT-125M can join its swarm
-        // even on the very first launch. No model bytes are part of the app.
-        let sample = Torrent::parse(include_bytes!("../samples/opt-125m.torrent"))?;
-        let torrent_files = vec!["pytorch_model.bin".to_string()];
-        let available = snapshot
-            .select(&torrent_files)
-            .is_ok_and(|s| sample.matches(&s).is_ok());
+        // The first matching preset is the default selection. All matching
+        // presets remain available as the user adds or removes files.
+        let mut torrent_files = Vec::new();
+        let mut sources = Vec::new();
+        for torrent in Torrent::bundled()? {
+            if let Ok(part) = torrent.selection(&snapshot) {
+                torrent_files.push(part.files.into_iter().map(|f| f.path).collect());
+                sources.push(torrent);
+            }
+        }
         Ok(Self {
             id: next_id(),
             snapshot,
             locked: false,
             revision: Some(revision.to_owned()),
-            torrent_files: if available { torrent_files } else { vec![] },
-            source: available.then_some(sample),
+            torrent_files,
+            sources,
         })
     }
 
@@ -129,8 +132,8 @@ impl Preview {
             snapshot,
             locked: true,
             revision: None,
-            torrent_files: paths,
-            source: Some(torrent),
+            torrent_files: vec![paths],
+            sources: vec![torrent],
         })
     }
 }
@@ -272,6 +275,16 @@ struct Actor {
     tracker_import: Option<JoinHandle<()>>,
 }
 
+pub(crate) fn read_job(path: &Path) -> Result<Job> {
+    let job: Job = serde_json::from_slice(&fs::read(path)?)?;
+    ensure!(
+        crate::hub::valid_hex(&job.id, 32) && path.file_stem() == Some(job.id.as_ref()),
+        "Invalid transfer ID"
+    );
+    job.snapshot.validate()?;
+    Ok(job)
+}
+
 impl Actor {
     fn save(&self, job: &Job) -> Result<()> {
         save_atomic(
@@ -287,16 +300,7 @@ impl Actor {
             if path.ends_with(SETTINGS_FILE) || !path.extension().is_some_and(|ext| ext == "json") {
                 continue;
             }
-            let read = || -> Result<Job> {
-                let job: Job = serde_json::from_slice(&fs::read(&path)?)?;
-                ensure!(
-                    crate::hub::valid_hex(&job.id, 32) && path.file_stem() == Some(job.id.as_ref()),
-                    "Invalid transfer ID"
-                );
-                job.snapshot.validate()?;
-                Ok(job)
-            };
-            match read() {
+            match read_job(&path) {
                 Ok(job) => jobs.push(job),
                 Err(e) => {
                     self.state.lock().unwrap().error =
@@ -514,11 +518,18 @@ impl Actor {
                         "Enter a valid IPv4 address and a nonzero port"
                     )
                 }
-                let source = if mode != Mode::Http {
-                    let mut t = selected
-                        .source
-                        .context("Import a torrent for the selected weights first")?;
-                    t.matches(&snapshot)?;
+                // A new multi-file selection can use several different swarms. Imported
+                // torrents and peer-only requests still require an exact file list.
+                let exact = selected
+                    .sources
+                    .into_iter()
+                    .find(|t| t.matches(&snapshot).is_ok());
+                let auto_hybrid = mode == Mode::Hybrid
+                    && !selected.locked
+                    && snapshot.files.len() > 1
+                    && exact.is_none();
+                let source = if mode != Mode::Http && !auto_hybrid {
+                    let mut t = exact.context("Import a torrent for the selected weights first")?;
                     t.replace_trackers(self.preferences.borrow().trackers.clone());
                     Some(t.encode()?)
                 } else {
@@ -534,6 +545,7 @@ impl Actor {
                 )?;
                 let job = Job {
                     shared: true,
+                    auto_hybrid,
                     id: id.clone(),
                     snapshot,
                     dir,

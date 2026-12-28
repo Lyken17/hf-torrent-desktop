@@ -90,8 +90,29 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     await save("modes")
     guard await store.localWeights(for: store.state.preview!.snapshot).count == 1 else { exit(15) }
     store.paths.insert("flax_model.msgpack")
-    await waitFor("overlapping selection") { store.mode == "http" && store.chosen.count == 2 }
+    await waitFor("overlapping selection") { store.mode == "hybrid" && store.chosen.count == 2 }
+    store.mode = "http"
+    guard store.mode == "http" else { exit(17) }
+    store.mode = "hybrid"
     await save("new")
+    store.paths.insert("tf_model.h5")
+    guard !store.hasTorrent, store.mode == "hybrid" else { exit(18) }
+    await save("multi")
+    store.paths.remove("tf_model.h5")
+    if ProcessInfo.processInfo.environment["HF_QA_MULTI"] == "yes" {
+        store.discovery = false
+        store.seed = false
+        store.start()
+        await waitFor("multi-file Hybrid") { store.current?.progress.phase == "ready" }
+        guard let pair = store.current, pair.job.mode == "hybrid", pair.job.snapshot.files.count == 2,
+              pair.progress.reused == 501025722, pair.progress.bt == 0, pair.progress.http == 0,
+              pair.progress.hash == "9f2cd52b44f9fb78fdb8413c9d40bb63aa0c3b1a" else { exit(19) }
+        await save("pair")
+        store.send("remove", ["id": pair.id])
+        await waitFor("remove verified pair") { store.state.rows.count == 1 }
+        store.seed = true
+        print("PASS New Download + multi-file Hybrid + verified local reuse")
+    }
     store.loadTorrent(URL(fileURLWithPath: first.torrentFile))
     await waitFor("import") { store.state.preview?.locked == true && store.validSelection }
     store.peer = "127.0.0.1:\(port)"

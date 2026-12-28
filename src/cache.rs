@@ -17,7 +17,7 @@ use crate::{
     engine::{next_id, save_atomic},
     hub::{Hub, Snapshot, Weight, valid_hex, validate_path},
     job::{Job, Meter, Mode, Phase, check_dir},
-    storage::{DataFile, Files},
+    storage::Files,
 };
 
 fn directory(path: &Path) -> Result<()> {
@@ -140,13 +140,14 @@ async fn import_legacy(folders: &[PathBuf], spec: &Weight, blob: &Path) -> Resul
     Ok(false)
 }
 
-// A legacy partial is only a possible HTTP prefix. Copy it before appending,
-// and trust it only after the complete file passes the pinned Hub digest.
-async fn resume_legacy(
+// Copy a possible HTTP prefix before writing. BT will recheck every piece
+// and HTTP will verify the complete digest. Never append HTTP to BT staging.
+async fn resume_prefix(
     folders: &[PathBuf],
     commit: &str,
     spec: &Weight,
     incoming: &Path,
+    http_partial: Option<&Path>,
 ) -> Result<()> {
     let prefix = &commit[..8];
     let candidate = folders
@@ -156,7 +157,10 @@ async fn resume_legacy(
             if name.rsplit('-').nth(1)? != prefix {
                 return None;
             }
-            let path = dir.join(".partial").join(&spec.path);
+            Some(dir.join(".partial").join(&spec.path))
+        })
+        .chain(http_partial.map(Path::to_path_buf))
+        .filter_map(|path| {
             let meta = path.symlink_metadata().ok()?;
             if !meta.is_file()
                 || meta.len() == 0
@@ -260,18 +264,7 @@ impl Cache {
             directory(dir)?;
         }
         let legacy = legacy_folders(job);
-        let mut files = Files {
-            root: job.dir.clone(),
-            entries: job
-                .snapshot
-                .files
-                .iter()
-                .map(|f| DataFile {
-                    path: blobs.join(&f.sha256),
-                    read_only: true,
-                })
-                .collect(),
-        };
+        let mut files = Files::blobs(&job.snapshot, &job.dir);
         let mut pending = Vec::new();
         let mut done = 0;
         let mut reused = 0;
@@ -308,11 +301,20 @@ impl Cache {
                 reused += spec.size;
             } else if job.mode == Mode::Http {
                 if !incoming.try_exists()? {
-                    resume_legacy(&legacy, &job.snapshot.commit, spec, &incoming).await?;
+                    resume_prefix(&legacy, &job.snapshot.commit, spec, &incoming, None).await?;
                 }
                 download(job, hub, spec, blob, progress, done).await?;
             } else {
-                // Never use the size of a preallocated BT file to resume HTTP.
+                if !partial.try_exists()? && !partial.is_symlink() {
+                    resume_prefix(
+                        &legacy,
+                        &job.snapshot.commit,
+                        spec,
+                        &partial,
+                        Some(&incoming),
+                    )
+                    .await?;
+                }
                 entry.path = partial;
                 entry.read_only = false;
                 pending.extend(guard);

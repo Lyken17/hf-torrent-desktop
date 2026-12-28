@@ -37,6 +37,8 @@ pub struct Job {
     pub dir: PathBuf,
     #[serde(default)]
     pub shared: bool,
+    #[serde(default)]
+    pub auto_hybrid: bool,
     pub mode: Mode,
     pub public: bool,
     pub seed: bool,
@@ -260,15 +262,16 @@ impl Job {
         self.run_configured(hub, library, progress, settings).await
     }
 
-    pub async fn run_configured(
+    // A selection can be a complete transfer or one part of a larger Hybrid
+    // transfer. Only the parent exports a torrent and starts seeding.
+    pub(crate) async fn download(
         &self,
         hub: &Hub,
         library: &Path,
-        progress: Meter,
+        progress: &Meter,
         mut settings: watch::Receiver<Arc<Settings>>,
-    ) -> Result<()> {
-        self.snapshot.validate()?;
-        check_dir(&self.dir).context("The transfer folder is unavailable")?;
+        candidate: Option<Torrent>,
+    ) -> Result<(Torrent, Files)> {
         let final_dir = self.weights_dir();
         let incoming = self.dir.join(".partial");
         let net = Network {
@@ -278,7 +281,7 @@ impl Job {
         let mut source = None;
         let exists = !self.shared && final_dir.try_exists()?;
         let cache = if self.shared {
-            Some(Cache::prepare(self, hub, &progress).await?)
+            Some(Cache::prepare(self, hub, progress).await?)
         } else {
             None
         };
@@ -305,7 +308,10 @@ impl Job {
         };
 
         if self.mode != Mode::Http && !exists {
-            let mut torrent = read_torrent(&self.source_file(library)).await?;
+            let mut torrent = match candidate {
+                Some(torrent) => torrent,
+                None => read_torrent(&self.source_file(library)).await?,
+            };
             torrent.matches(&self.snapshot)?;
             torrent.replace_trackers(settings.borrow_and_update().trackers.clone());
             if files.entries.iter().any(|f| !f.read_only) {
@@ -385,7 +391,7 @@ impl Job {
             progress.lock().unwrap().checked = n
         })
         .await;
-        let mut torrent = match result {
+        let torrent = match result {
             Ok(t) => t,
             Err(error) => {
                 if !self.shared && !exists && self.mode == Mode::Http {
@@ -412,6 +418,28 @@ impl Job {
             fs::rename(&incoming, &final_dir).await?;
             files = Files::in_dir(&self.snapshot, &final_dir, true);
         }
+        Ok((torrent, files))
+    }
+
+    pub async fn run_configured(
+        &self,
+        hub: &Hub,
+        library: &Path,
+        progress: Meter,
+        mut settings: watch::Receiver<Arc<Settings>>,
+    ) -> Result<()> {
+        self.snapshot.validate()?;
+        check_dir(&self.dir).context("The transfer folder is unavailable")?;
+        let (mut torrent, files) = if self.auto_hybrid {
+            ensure!(
+                self.shared && self.mode == Mode::Hybrid && self.snapshot.files.len() > 1,
+                "Invalid multi-file Hybrid transfer"
+            );
+            crate::hybrid::download(self, hub, library, &progress, settings.clone()).await?
+        } else {
+            self.download(hub, library, &progress, settings.clone(), None)
+                .await?
+        };
         let mut current = loop {
             let latest = settings.borrow_and_update().clone();
             torrent.replace_trackers(latest.trackers.clone());
@@ -435,6 +463,10 @@ impl Job {
         }
 
         // A new session only uploads after both the Hub digest and all pieces passed.
+        let net = Network {
+            public: self.public,
+            peer: self.peer,
+        };
         let mut swarm = Swarm::open(hub, &self.snapshot, &torrent, &files, Role::Seed, net).await?;
         let prior_upload = progress.lock().unwrap().uploaded;
         let started = Instant::now();

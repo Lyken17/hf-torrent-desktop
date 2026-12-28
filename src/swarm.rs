@@ -70,7 +70,7 @@ pub struct Swarm {
     _guard: DropGuard,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Serialize, Debug)]
 pub struct TrackerState {
     pub url: String,
     pub report: Option<AnnounceReport>,
