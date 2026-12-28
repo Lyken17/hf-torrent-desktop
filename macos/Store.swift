@@ -1,0 +1,329 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct Weight: Decodable, Identifiable {
+    let path: String
+    let size: Int64
+    let sha256: String
+    var id: String { path }
+    var format: String {
+        switch (path as NSString).pathExtension.lowercased() {
+        case "bin", "pt", "pth": "PyTorch"
+        case "msgpack": "Flax"
+        case "h5": "TensorFlow"
+        case "safetensors": "Safetensors"
+        default: (path as NSString).pathExtension.uppercased()
+        }
+    }
+}
+
+struct Snapshot: Decodable {
+    let repo, commit: String
+    let files: [Weight]
+    var size: Int64 { files.reduce(0) { $0 + $1.size } }
+    var name: String { String(repo.split(separator: "/").last ?? "") }
+}
+
+struct Preview: Decodable {
+    let id: String
+    let snapshot: Snapshot
+    let locked: Bool
+    let torrentFiles: [String]
+}
+
+struct Job: Decodable {
+    let id, dir, mode: String
+    let snapshot: Snapshot
+    let seed, `public`: Bool
+}
+
+struct TransferSettings: Decodable, Equatable {
+    var trackers: [String] = []
+    var maxUploadSeconds = 0
+}
+
+struct TrackerPreview: Decodable {
+    let trackers: [String]
+    let skipped, duplicates: Int
+}
+
+struct SettingsReply: Decodable {
+    let id: String
+    let preview: TrackerPreview?
+    let error: String?
+}
+
+struct TrackerStatus: Decodable, Identifiable {
+    struct Report: Decodable {
+        let at: TimeInterval
+        let peers: Int?
+        let error: String?
+    }
+    let url: String
+    let report: Report?
+    var id: String { url }
+    var succeeded: Bool { report?.peers != nil }
+}
+
+struct SeedTime: Decodable {
+    let millis: Int64
+    let expired: Bool
+}
+
+struct Metrics: Decodable {
+    let phase: String
+    let transferred, checked, http, bt, uploaded: Int64
+    let peers: Int
+    let trackers: [TrackerStatus]
+    let seedTime: SeedTime
+    let port: Int?
+    let hash, message: String?
+
+    var title: String {
+        switch phase {
+        case "downloading": "下载中"
+        case "checking": "检查分片"
+        case "verifying": "校验权重"
+        case "seeding": "做种中"
+        case "paused": "已暂停"
+        case "ready": "已完成"
+        case "failed": "任务出错"
+        default: "准备中"
+        }
+    }
+
+    var color: Color {
+        switch phase {
+        case "seeding", "ready": .green
+        case "failed": .red
+        case "paused": .secondary
+        default: .ocean
+        }
+    }
+
+    var finished: Bool { phase == "seeding" || phase == "ready" }
+    var verifying: Bool { phase == "checking" || phase == "verifying" }
+}
+
+struct Transfer: Decodable, Identifiable {
+    let job: Job
+    let torrentFile: String
+    let progress: Metrics
+    var id: String { job.id }
+    var amount: Int64 { progress.verifying ? progress.checked : progress.transferred }
+    var ratio: Double { min(1, Double(amount) / Double(job.snapshot.size)) }
+}
+
+struct Dashboard: Decodable {
+    var settings = TransferSettings()
+    var settingsReply: SettingsReply?
+    var trackerCount: Int { settings.trackers.count }
+    var rows: [Transfer] = []
+    var busy = false
+    var preview: Preview?
+    var added, error: String?
+    var seeding: Int { rows.filter { $0.progress.phase == "seeding" }.count }
+}
+
+func bytes(_ n: Int64) -> String {
+    let value = Double(n)
+    for (scale, unit) in [(1e12,"TB"), (1e9,"GB"), (1e6,"MB"), (1e3,"KB")] where value >= scale {
+        return String(format: "%.1f %@", value / scale, unit)
+    }
+    return "\(n) B"
+}
+
+func copyText(_ string: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(string, forType: .string)
+}
+
+@MainActor
+final class Store: ObservableObject {
+    @Published var state = Dashboard()
+    @Published var settingsReply: SettingsReply?
+    @Published var selected: String?
+    @Published var error: String?
+    @Published var repo = "facebook/opt-125m"
+    @Published var revision = "main"
+    @Published var paths = Set<String>()
+    @Published var mode = "http"
+    @Published var seed = true
+    @Published var discovery = true
+    @Published var peer = ""
+    @Published var directory: URL
+    @Published var speeds: [String: Int64] = [:]
+    @Published var submitting = false
+    @Published var previewID: String?
+    private var timer: Timer?
+    private var activity: NSObjectProtocol?
+    private var lastSample = Date()
+    private var lastBytes: [String: Int64] = [:]
+    private var lastJSON = ""
+    private var began = false
+    private var lastQuery = ""
+    private let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        return d
+    }()
+
+    init() {
+        let files = FileManager.default
+        let defaults = UserDefaults.standard
+        directory = defaults.url(forKey: "downloadFolder") ??
+            files.urls(for: .downloadsDirectory, in: .userDomainMask)[0].appendingPathComponent("HF Torrent")
+        var library = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("HF Torrent/Jobs")
+        #if QA
+        if let root = ProcessInfo.processInfo.environment["HF_QA_ROOT"] {
+            library = URL(fileURLWithPath: root).appendingPathComponent("Jobs")
+            directory = URL(fileURLWithPath: root).appendingPathComponent("Downloads")
+        }
+        #endif
+        if let message = hf_start(library.path) {
+            error = String(cString: message)
+            hf_free(message)
+            return
+        }
+        poll()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+    }
+
+    var current: Transfer? { state.rows.first { $0.id == selected } }
+    var chosen: [Weight] { state.preview?.snapshot.files.filter { paths.contains($0.path) } ?? [] }
+    var hasTorrent: Bool {
+        guard let preview = state.preview, !paths.isEmpty else { return false }
+        return Set(preview.torrentFiles) == paths
+    }
+    var validSelection: Bool {
+        previewID == state.preview?.id && lastQuery == query && !state.busy && !paths.isEmpty
+    }
+    var query: String { repo + "\n" + revision }
+
+    func begin() {
+        guard !began else { return }
+        began = true
+        poll()
+        if let first = state.rows.first { selected = first.id }
+        else if lastQuery.isEmpty { lookup() }
+    }
+
+    func send(_ kind: String, _ options: [String: Any] = [:]) {
+        var command = options
+        command["kind"] = kind
+        do {
+            let data = try JSONSerialization.data(withJSONObject: command)
+            hf_send(String(decoding: data, as: UTF8.self))
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func poll() {
+        guard let c = hf_poll() else { return }
+        defer { hf_free(c) }
+        let json = String(cString: c)
+        if json != lastJSON {
+            lastJSON = json
+            do {
+                let next = try decoder.decode(Dashboard.self, from: Data(json.utf8))
+                if let result = next.settingsReply { settingsReply = result }
+                if let message = next.error {
+                    submitting = false
+                    self.error = message
+                }
+                if let id = next.added { selected = id; submitting = false }
+                if let p = next.preview, p.id != previewID {
+                    if p.locked {
+                        repo = p.snapshot.repo
+                        revision = p.snapshot.commit
+                        lastQuery = query
+                    }
+                    let safetensors = p.snapshot.files.map(\.path).filter { $0.hasSuffix(".safetensors") }
+                    if !p.torrentFiles.isEmpty { paths = Set(p.torrentFiles) }
+                    else if !safetensors.isEmpty { paths = Set(safetensors) }
+                    else { paths = Set(p.snapshot.files.prefix(1).map(\.path)) }
+                    mode = p.torrentFiles.isEmpty ? "http" : "hybrid"
+                    previewID = p.id
+                }
+                let active = next.rows.contains { !["ready", "failed", "paused"].contains($0.progress.phase) }
+                if active && activity == nil {
+                    activity = ProcessInfo.processInfo.beginActivity(
+                        options: [.userInitiatedAllowingIdleSystemSleep, .automaticTerminationDisabled],
+                        reason: "模型权重传输和做种")
+                } else if !active, let activity {
+                    ProcessInfo.processInfo.endActivity(activity)
+                    self.activity = nil
+                }
+                state = next
+            } catch { self.error = "读取任务状态失败 \(error)" }
+        }
+        let now = Date()
+        let elapsed = now.timeIntervalSince(lastSample)
+        if elapsed >= 1 {
+            var rates: [String: Int64] = [:]
+            for row in state.rows {
+                let m = row.progress
+                let count = m.finished ? m.uploaded : m.http + m.bt
+                let delta = max(0, count - (lastBytes[row.id] ?? count))
+                rates[row.id] = Int64(Double(delta) / elapsed)
+                lastBytes[row.id] = count
+            }
+            if speeds != rates { speeds = rates }
+            lastSample = now
+        }
+    }
+
+    func lookup() {
+        selected = nil
+        lastQuery = query
+        paths.removeAll()
+        send("lookup", ["repo": repo, "revision": revision])
+    }
+
+    func loadTorrent(_ url: URL) {
+        selected = nil
+        lastQuery = "import"
+        paths.removeAll()
+        send("import", ["path": url.path])
+    }
+
+    func chooseTorrent() {
+        let panel = NSOpenPanel()
+        panel.title = "导入 HF Torrent 种子"
+        panel.allowedContentTypes = [UTType(filenameExtension: "torrent") ?? .data]
+        if panel.runModal() == .OK, let url = panel.url { loadTorrent(url) }
+    }
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = directory
+        if panel.runModal() == .OK, let url = panel.url {
+            directory = url
+            UserDefaults.standard.set(url, forKey: "downloadFolder")
+        }
+    }
+
+    func start() {
+        guard let p = state.preview, validSelection, !submitting else { return }
+        submitting = true
+        send("start", ["preview": p.id, "paths": Array(paths), "folder": directory.path,
+                       "mode": hasTorrent ? mode : "http", "seed": seed,
+                       "public": discovery, "peer": mode == "http" ? "" : peer])
+    }
+
+    func export(_ row: Transfer) {
+        let source = URL(fileURLWithPath: row.torrentFile)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = source.lastPathComponent
+        panel.title = "导出种子"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try Data(contentsOf: source).write(to: url, options: .atomic) }
+        catch { self.error = error.localizedDescription }
+    }
+}

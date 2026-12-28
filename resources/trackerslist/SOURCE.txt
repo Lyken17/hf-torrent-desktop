@@ -1,0 +1,10 @@
+This directory contains the unmodified trackers_all.txt snapshot from ngosang/trackerslist.
+The upstream repository includes the accompanying GNU General Public License version 2.
+
+https://github.com/ngosang/trackerslist
+https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all.txt
+https://ngosang.github.io/trackerslist/trackers_all.txt
+https://cdn.jsdelivr.net/gh/ngosang/trackerslist@master/trackers_all.txt
+
+Retrieved 2026-12-28 UTC
+SHA-256 faaa84907c0b7263abc52592a539f7c6d4769cbcf998d7878edd021afa1ecaed

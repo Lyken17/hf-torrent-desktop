@@ -1,0 +1,441 @@
+//! A job owns a fresh directory. Only fully verified snapshots are promoted to weights/.
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    fs,
+    sync::watch,
+    time::{Instant, sleep},
+};
+
+use crate::{
+    hub::{Hub, Snapshot},
+    metainfo::{MAX_META, Torrent},
+    settings::Settings,
+    swarm::{Network, Role, Swarm, TrackerState},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Http,
+    Hybrid,
+    Peers,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub id: String,
+    pub snapshot: Snapshot,
+    pub dir: PathBuf,
+    pub mode: Mode,
+    pub public: bool,
+    pub seed: bool,
+    pub paused: bool,
+    pub peer: Option<SocketAddr>,
+}
+
+#[derive(Default, Serialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Queued,
+    Checking,
+    Downloading,
+    Verifying,
+    Ready,
+    Seeding,
+    Paused,
+    Failed,
+}
+
+#[derive(Default, Serialize)]
+pub struct Progress {
+    pub phase: Phase,
+    pub transferred: u64,
+    pub checked: u64,
+    pub http: u64,
+    pub bt: u64,
+    pub uploaded: u64,
+    pub peers: u32,
+    pub trackers: Vec<TrackerState>,
+    pub seed_time: SeedTime,
+    #[serde(skip)]
+    pub seed_tick: Option<Instant>,
+    pub port: Option<u16>,
+    pub hash: Option<String>,
+    pub message: Option<String>,
+}
+
+pub type Meter = Arc<Mutex<Progress>>;
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub struct SeedTime {
+    pub millis: u64,
+    pub expired: bool,
+}
+
+impl SeedTime {
+    fn load(path: &Path) -> Result<Self> {
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        crate::engine::save_atomic(path, &serde_json::to_vec(self)?)
+    }
+
+    fn remaining(&self, limit: u64) -> Duration {
+        if limit == 0 {
+            Duration::MAX
+        } else {
+            Duration::from_secs(limit).saturating_sub(Duration::from_millis(self.millis))
+        }
+    }
+}
+
+async fn read_torrent_bytes(path: &Path) -> Result<Vec<u8>> {
+    let meta = fs::symlink_metadata(path).await?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_META as u64,
+        "请选择不超过 16 MiB 的 .torrent 文件"
+    );
+    Ok(fs::read(path).await?)
+}
+
+pub async fn read_torrent(path: &Path) -> Result<Torrent> {
+    Torrent::parse(&read_torrent_bytes(path).await?)
+}
+
+async fn save_export(path: &Path, torrent: &Torrent) -> Result<()> {
+    let bytes = torrent.encode()?;
+    if path.try_exists()? {
+        let previous = read_torrent_bytes(path).await?;
+        if previous == bytes {
+            return Ok(());
+        }
+        // Only refresh old tracker metadata for the same repo and full info dictionary.
+        let mut original = Torrent::parse(&previous)?;
+        original.replace_trackers(torrent.trackers().cloned().collect());
+        ensure!(original.encode()? == bytes, "已存在的种子与本地权重不一致");
+    }
+    crate::engine::save_atomic(path, &bytes)
+}
+
+pub fn check_dir(dir: &Path) -> Result<()> {
+    ensure!(
+        dir.symlink_metadata()?.is_dir(),
+        "目录不存在或为符号链接：{}",
+        dir.display()
+    );
+    Ok(())
+}
+
+fn prepare_files(dir: &Path, snapshot: &Snapshot) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    check_dir(dir)?;
+    for spec in &snapshot.files {
+        let path = dir.join(&spec.path);
+        let mut parent = dir.to_owned();
+        for part in Path::new(&spec.path).parent().unwrap().components() {
+            parent.push(part);
+            if !parent.try_exists()? {
+                std::fs::create_dir(&parent)?;
+            }
+            check_dir(&parent)?;
+        }
+        match path.symlink_metadata() {
+            Ok(meta) => ensure!(
+                meta.is_file() && meta.nlink() == 1,
+                "无效的已有文件：{}",
+                path.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+impl Job {
+    pub fn time_file(&self, library: &Path) -> PathBuf {
+        library.join(format!("{}.time", self.id))
+    }
+
+    pub fn source_file(&self, library: &Path) -> PathBuf {
+        library.join(format!("{}.source", self.id))
+    }
+
+    // Only touch copies owned by this job. The file selected for import is never edited.
+    async fn sync_metadata(
+        &self,
+        path: &Path,
+        expected_hash: Option<&str>,
+        settings: &Settings,
+    ) -> Result<Option<String>> {
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        check_dir(path.parent().context("种子目录不存在")?)?;
+        let original = read_torrent_bytes(path).await?;
+        let mut torrent = Torrent::parse(&original)?;
+        torrent.matches(&self.snapshot)?;
+        let hash = hex::encode(torrent.hash()?);
+        if let Some(expected) = expected_hash {
+            ensure!(hash == expected, "种子与任务的 Info Hash 不一致");
+        }
+        torrent.replace_trackers(settings.trackers.clone());
+        let bytes = torrent.encode()?;
+        if bytes != original {
+            crate::engine::save_atomic(path, &bytes)?;
+        }
+        Ok(Some(hash))
+    }
+
+    pub async fn sync_trackers(
+        &self,
+        library: &Path,
+        expected_hash: Option<&str>,
+        settings: &Settings,
+    ) -> Result<()> {
+        let source = self
+            .sync_metadata(&self.source_file(library), expected_hash, settings)
+            .await;
+        let hash = expected_hash.or_else(|| source.as_ref().ok()?.as_deref());
+        let export = self
+            .sync_metadata(&self.torrent_file(), hash, settings)
+            .await;
+        source.context("更新缓存种子失败")?;
+        export.context("更新分享种子失败")?;
+        Ok(())
+    }
+
+    pub fn torrent_file(&self) -> PathBuf {
+        self.dir.join(format!(
+            "{}-{}.torrent",
+            self.snapshot.repo.replace('/', "--"),
+            &self.snapshot.commit[..8]
+        ))
+    }
+
+    #[cfg(test)]
+    pub async fn run(&self, hub: &Hub, library: &Path, progress: Meter) -> Result<()> {
+        let (_sender, settings) = watch::channel(Arc::new(Settings::default()));
+        self.run_configured(hub, library, progress, settings).await
+    }
+
+    pub async fn run_configured(
+        &self,
+        hub: &Hub,
+        library: &Path,
+        progress: Meter,
+        mut settings: watch::Receiver<Arc<Settings>>,
+    ) -> Result<()> {
+        self.snapshot.validate()?;
+        check_dir(&self.dir).context("任务目录不可用")?;
+        let final_dir = self.dir.join("weights");
+        let incoming = self.dir.join(".partial");
+        let net = Network {
+            public: self.public,
+            peer: self.peer,
+        };
+        let mut source = None;
+        let exists = final_dir.try_exists()?;
+        if !exists {
+            if !incoming.try_exists()? {
+                fs::create_dir(&incoming).await?
+            }
+            prepare_files(&incoming, &self.snapshot)?;
+            if self.mode == Mode::Http {
+                progress.lock().unwrap().phase = Phase::Downloading;
+                hub.download(&self.snapshot, &incoming, |done, received| {
+                    let mut p = progress.lock().unwrap();
+                    p.transferred = done;
+                    p.http += received;
+                })
+                .await?;
+            } else {
+                let mut torrent = read_torrent(&self.source_file(library)).await?;
+                torrent.matches(&self.snapshot)?;
+                torrent.replace_trackers(settings.borrow_and_update().trackers.clone());
+                let role = if self.mode == Mode::Hybrid {
+                    Role::Hybrid
+                } else {
+                    Role::Peers
+                };
+                let mut swarm =
+                    Swarm::open(hub, &self.snapshot, &torrent, &incoming, role, net).await?;
+                let (prior_http, prior_bt) = {
+                    let p = progress.lock().unwrap();
+                    (p.http, p.bt)
+                };
+                let mut last_progress = Instant::now();
+                let mut last = 0;
+                loop {
+                    if settings.has_changed().unwrap_or(false) {
+                        torrent.replace_trackers(settings.borrow_and_update().trackers.clone());
+                        swarm.update_trackers(&torrent)?;
+                    }
+                    let stats = swarm.stats()?;
+                    if stats.checking || stats.done != last {
+                        last_progress = Instant::now();
+                        last = stats.done;
+                    }
+                    if last_progress.elapsed() > Duration::from_secs(180)
+                        && role == Role::Hybrid
+                        && stats.peers == 0
+                    {
+                        bail!(
+                            "WebSeed 长时间无进度，{}。请检查网络后重试",
+                            stats.warning.as_deref().unwrap_or("未连接到可用源")
+                        );
+                    }
+                    {
+                        let mut p = progress.lock().unwrap();
+                        p.phase = if stats.checking {
+                            Phase::Checking
+                        } else {
+                            Phase::Downloading
+                        };
+                        if stats.checking {
+                            p.checked = stats.done;
+                        } else {
+                            p.transferred = stats.done;
+                        }
+                        p.http = prior_http + stats.http;
+                        p.bt = prior_bt + stats.bt;
+                        p.peers = stats.peers;
+                        p.trackers = swarm.trackers();
+                        p.message = stats.warning.or_else(|| {
+                            (role == Role::Peers
+                                && stats.peers == 0
+                                && last_progress.elapsed() > Duration::from_secs(5))
+                            .then(|| "等待做种者连接，可切换到混合模式启用 WebSeed。".into())
+                        });
+                    }
+                    if stats.finished {
+                        break;
+                    }
+                    sleep(Duration::from_millis(200)).await;
+                }
+                source = Some(torrent);
+            }
+        } else {
+            prepare_files(&final_dir, &self.snapshot)?;
+        }
+        {
+            let mut p = progress.lock().unwrap();
+            p.phase = Phase::Verifying;
+            p.checked = 0;
+            p.peers = 0;
+            p.trackers.clear();
+            p.message = None;
+            p.transferred = self.snapshot.total();
+        }
+        let dir = if exists { &final_dir } else { &incoming };
+        let result = Torrent::verify(&self.snapshot, dir, |n| {
+            progress.lock().unwrap().checked = n
+        })
+        .await;
+        let mut torrent = match result {
+            Ok(t) => t,
+            Err(error) => {
+                if !exists && self.mode == Mode::Http {
+                    // Keep the failed copy for diagnosis. A retry must not resume from a bad EOF.
+                    let failed = self
+                        .dir
+                        .join(format!(".failed-{}", crate::engine::next_id()));
+                    fs::rename(&incoming, &failed)
+                        .await
+                        .context("隔离未通过校验的临时文件失败")?;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(source) = source {
+            ensure!(torrent.hash()? == source.hash()?, "下载后种子校验不一致")
+        }
+        if !exists {
+            fs::rename(&incoming, &final_dir).await?
+        }
+        let mut current = loop {
+            let latest = settings.borrow_and_update().clone();
+            torrent.replace_trackers(latest.trackers.clone());
+            save_export(&self.torrent_file(), &torrent).await?;
+            if !settings.has_changed().unwrap_or(false) {
+                break latest;
+            }
+        };
+        progress.lock().unwrap().hash = Some(hex::encode(torrent.hash()?));
+        let time_path = self.time_file(library);
+        let mut time = SeedTime::load(&time_path)?;
+        if !self.seed || time.expired || time.remaining(current.max_upload_seconds).is_zero() {
+            if self.seed && !time.expired {
+                time.expired = true;
+                time.save(&time_path)?;
+            }
+            let mut p = progress.lock().unwrap();
+            p.seed_time = time;
+            p.phase = Phase::Ready;
+            return Ok(());
+        }
+
+        // A new session only uploads after both the Hub digest and all pieces passed.
+        let mut swarm =
+            Swarm::open(hub, &self.snapshot, &torrent, &final_dir, Role::Seed, net).await?;
+        let prior_upload = progress.lock().unwrap().uploaded;
+        let started = Instant::now();
+        let previous_ms = time.millis;
+        let mut saved_at = started;
+        loop {
+            let new = settings.borrow_and_update().clone();
+            if !Arc::ptr_eq(&new, &current) && new.trackers != current.trackers {
+                torrent.replace_trackers(new.trackers.clone());
+                swarm.update_trackers(&torrent)?;
+            }
+            current = new;
+            let stats = swarm.stats()?;
+            ensure!(stats.finished, "本地文件已更改，做种停止");
+            let now = Instant::now();
+            time.millis = previous_ms.saturating_add((now - started).as_millis() as u64);
+            let remaining = time.remaining(current.max_upload_seconds);
+            time.expired = remaining.is_zero();
+            {
+                let mut p = progress.lock().unwrap();
+                p.uploaded = prior_upload + stats.uploaded;
+                p.seed_time = time;
+                if time.expired {
+                    drop(swarm);
+                    p.phase = Phase::Ready;
+                    p.peers = 0;
+                    p.port = None;
+                    p.trackers.clear();
+                    time.save(&time_path)?;
+                    return Ok(());
+                }
+                p.phase = Phase::Seeding;
+                p.seed_tick = Some(now);
+                p.peers = stats.peers;
+                p.trackers = swarm.trackers();
+                p.port = Some(swarm.address().port());
+                if saved_at.elapsed() >= Duration::from_secs(15) {
+                    time.save(&time_path)?;
+                    saved_at = Instant::now();
+                }
+            }
+            tokio::select! {
+                _ = sleep(Duration::from_millis(400).min(remaining)) => {}
+                changed = settings.changed() => {
+                    if changed.is_err() { return Ok(()); }
+                }
+            }
+        }
+    }
+}
