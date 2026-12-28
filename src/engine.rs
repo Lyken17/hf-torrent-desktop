@@ -189,7 +189,7 @@ impl Drop for Engine {
 impl Engine {
     pub fn new(library: PathBuf, hub: Hub) -> Result<Self> {
         fs::create_dir_all(&library)?;
-        let settings = Arc::new(Settings::load(&library).context("读取设置失败")?);
+        let settings = Arc::new(Settings::load(&library).context("Could not load settings")?);
         let (preferences, _) = watch::channel(settings.clone());
         let state = Arc::new(Mutex::new(View {
             settings,
@@ -237,10 +237,13 @@ impl Engine {
         match serde_json::from_str(command) {
             Ok(cmd) => {
                 if self.tx.send(cmd).is_err() {
-                    self.state.lock().unwrap().error = Some("任务服务未运行".into())
+                    self.state.lock().unwrap().error =
+                        Some("The transfer service is unavailable".into())
                 }
             }
-            Err(e) => self.state.lock().unwrap().error = Some(format!("无法读取操作：{e}")),
+            Err(e) => {
+                self.state.lock().unwrap().error = Some(format!("Could not read the command ({e})"))
+            }
         }
     }
 
@@ -283,7 +286,7 @@ impl Actor {
                 let job: Job = serde_json::from_slice(&fs::read(&path)?)?;
                 ensure!(
                     crate::hub::valid_hex(&job.id, 32) && path.file_stem() == Some(job.id.as_ref()),
-                    "任务 ID 错误"
+                    "Invalid transfer ID"
                 );
                 job.snapshot.validate()?;
                 Ok(job)
@@ -292,7 +295,7 @@ impl Actor {
                 Ok(job) => jobs.push(job),
                 Err(e) => {
                     self.state.lock().unwrap().error =
-                        Some(format!("无法恢复 {}，{e:#}", path.display()))
+                        Some(format!("Could not restore {} ({e:#})", path.display()))
                 }
             }
         }
@@ -302,7 +305,7 @@ impl Actor {
             // Paused jobs never enter the transfer loop. Repair older cached copies here too.
             if let Err(e) = job.sync_trackers(&self.library, None, &settings).await {
                 self.state.lock().unwrap().error = Some(format!(
-                    "{} 的全局 Tracker 同步失败：{e:#}",
+                    "Could not sync global trackers for {} ({e:#})",
                     job.snapshot.repo
                 ));
             }
@@ -392,14 +395,14 @@ impl Actor {
                     .sync_trackers(&self.library, hash.as_deref(), &settings)
                     .await
                 {
-                    failures.push(format!("{}：{e:#}", row.job.snapshot.repo));
+                    failures.push(format!("{} ({e:#})", row.job.snapshot.repo));
                 }
             }
         }
         self.state.lock().unwrap().settings = settings;
         if let Some(first) = failures.first() {
             bail!(
-                "全局设置已保存，{} 个任务的种子未能完全同步。{first}",
+                "Settings saved. Some torrents could not be updated ({} affected). {first}",
                 failures.len()
             );
         }
@@ -491,28 +494,30 @@ impl Actor {
                     .preview
                     .clone()
                     .filter(|p| p.id == preview)
-                    .context("模型版本已变化，请重新查询")?;
+                    .context("The model revision changed. Load the files again.")?;
                 let snapshot = selected.snapshot.select(&paths)?;
                 let peer = peer
                     .filter(|s| !s.trim().is_empty())
                     .map(|s| s.trim().parse::<SocketAddr>())
                     .transpose()
-                    .context("节点地址格式应为 IPv4:端口")?;
+                    .context("Enter an IPv4 address and port, such as 192.168.1.2:6881")?;
                 if let Some(addr) = peer {
                     ensure!(
                         addr.is_ipv4() && addr.port() > 0,
-                        "请使用有效的 IPv4 和端口"
+                        "Enter a valid IPv4 address and a nonzero port"
                     )
                 }
                 let source = if mode != Mode::Http {
-                    let mut t = selected.source.context("请先导入此组权重的种子")?;
+                    let mut t = selected
+                        .source
+                        .context("Import a torrent for the selected weights first")?;
                     t.matches(&snapshot)?;
                     t.replace_trackers(self.preferences.borrow().trackers.clone());
                     Some(t.encode()?)
                 } else {
                     None
                 };
-                ensure!(folder.is_absolute(), "请选择绝对路径");
+                ensure!(folder.is_absolute(), "Choose an absolute download path");
                 fs::create_dir_all(&folder)?;
                 let id = next_id();
                 let label = format!(
@@ -522,7 +527,7 @@ impl Actor {
                     &id[24..]
                 );
                 let dir = folder.canonicalize()?.join(label);
-                fs::create_dir(&dir).context("创建下载目录失败")?;
+                fs::create_dir(&dir).context("Could not create the download folder")?;
                 let job = Job {
                     id: id.clone(),
                     snapshot,
@@ -556,7 +561,7 @@ impl Actor {
                     .rows
                     .iter()
                     .find(|r| r.job.id == id)
-                    .context("找不到这个任务")?
+                    .context("Transfer not found")?
                     .clone();
                 let mut job = row.job.clone();
                 let mut reset_time = false;
@@ -572,13 +577,16 @@ impl Actor {
                     Command::Pause { .. } => job.paused = true,
                     Command::Resume { .. } => job.paused = false,
                     Command::UseWebseed { .. } => {
-                        ensure!(job.mode == Mode::Peers, "此任务无法切换到 WebSeed");
+                        ensure!(
+                            job.mode == Mode::Peers,
+                            "This transfer cannot switch to WebSeed"
+                        );
                         job.mode = Mode::Hybrid;
                         job.paused = false;
                     }
                     Command::Seed { enabled, .. } => {
                         if !job.torrent_file().is_file() {
-                            bail!("请先完成下载和校验")
+                            bail!("Wait for the download and verification to finish")
                         }
                         job.seed = enabled;
                         reset_time = enabled;

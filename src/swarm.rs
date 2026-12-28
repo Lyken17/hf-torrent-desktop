@@ -154,7 +154,11 @@ impl Swarm {
                 .add_torrent(
                     AddTorrent::from_bytes(torrent.encode()?),
                     Some(AddTorrentOptions {
-                        output_folder: Some(dir.to_str().context("下载路径不是 UTF-8")?.into()),
+                        output_folder: Some(
+                            dir.to_str()
+                                .context("The download path must use UTF-8")?
+                                .into(),
+                        ),
                         overwrite: true,
                         initial_peers: Some(peers),
                         disable_trackers,
@@ -168,17 +172,17 @@ impl Swarm {
                 )
                 .await?
                 .into_handle()
-                .context("无法启动 BitTorrent 任务")?;
+                .context("Could not start the BitTorrent transfer")?;
             ensure!(
                 handle.info_hash().0 == torrent.hash()?,
-                "种子 Info Hash 错误"
+                "Torrent info hash mismatch"
             );
             if role == Role::Seed {
                 handle.wait_until_initialized().await?;
                 let stats = handle.stats();
                 ensure!(
                     stats.finished && stats.progress_bytes == snapshot.total(),
-                    "做种前分片校验失败"
+                    "Piece verification failed before seeding"
                 );
                 session.unpause(&handle).await?;
             }
@@ -227,7 +231,7 @@ impl Swarm {
     pub fn stats(&self) -> Result<Stats> {
         let stats = self.handle.stats();
         if let Some(e) = stats.error {
-            anyhow::bail!("BitTorrent 传输失败：{e}")
+            anyhow::bail!("BitTorrent transfer failed ({e})")
         }
         let http = self.counters.delivered.load(Ordering::Relaxed);
         let (peers, bt) = stats

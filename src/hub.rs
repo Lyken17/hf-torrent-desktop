@@ -54,7 +54,7 @@ pub fn validate_repo(repo: &str) -> Result<()> {
                     && s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
             }),
-        "请输入 Hugging Face 模型 ID，例如 facebook/opt-125m"
+        "Enter a Hugging Face model ID such as facebook/opt-125m"
     );
     Ok(())
 }
@@ -70,7 +70,7 @@ pub fn validate_path(path: &str) -> Result<()> {
                     && !s.contains([':', '\\'])
                     && !s.chars().any(char::is_control)
             }),
-        "无法安全保存文件路径 {path:?}"
+        "Cannot safely save the file at {path:?}"
     );
     Ok(())
 }
@@ -108,20 +108,28 @@ impl Snapshot {
 
     pub fn validate(&self) -> Result<()> {
         validate_repo(&self.repo)?;
-        ensure!(valid_hex(&self.commit, 40), "无效的 Hub 提交 ID");
-        ensure!(!self.files.is_empty(), "没有可用的公开 LFS 权重文件");
+        ensure!(valid_hex(&self.commit, 40), "Invalid Hub commit ID");
+        ensure!(!self.files.is_empty(), "No public LFS weight files found");
         let mut names = HashSet::new();
         let mut bytes = 0u64;
         for f in &self.files {
             validate_path(&f.path)?;
             ensure!(
                 names.insert(f.path.to_ascii_lowercase()),
-                "文件名重复或仅大小写不同"
+                "File names must be unique, even when case is ignored"
             );
-            ensure!(f.size > 0 && valid_hex(&f.sha256, 64), "权重元数据无效");
-            bytes = bytes.checked_add(f.size).context("文件总大小溢出")?;
+            ensure!(
+                f.size > 0 && valid_hex(&f.sha256, 64),
+                "Invalid weight file metadata"
+            );
+            bytes = bytes
+                .checked_add(f.size)
+                .context("Total file size exceeds the supported range")?;
         }
-        ensure!(bytes <= 2 * 1024u64.pow(4), "一次最多可选 2 TiB 权重");
+        ensure!(
+            bytes <= 2 * 1024u64.pow(4),
+            "Select up to 2 TiB of weights per transfer"
+        );
         Ok(())
     }
 
@@ -131,7 +139,7 @@ impl Snapshot {
         result.files.retain(|f| selected.contains(&f.path));
         ensure!(
             result.files.len() == paths.len(),
-            "选择的文件不在当前模型版本中"
+            "The selected files are unavailable in this model revision"
         );
         result.validate()?;
         Ok(result)
@@ -165,7 +173,7 @@ impl Hub {
         validate_repo(repo)?;
         ensure!(
             !revision.is_empty() && revision.len() <= 256 && !matches!(revision, "." | ".."),
-            "请输入分支、标签或提交 ID"
+            "Enter a branch, tag, or commit ID"
         );
         let mut url = self.base.join(&format!("api/models/{repo}/revision"))?;
         url.path_segments_mut().unwrap().push(revision);
@@ -175,25 +183,28 @@ impl Hub {
             .get(url)
             .send()
             .await
-            .context("连接 Hugging Face 失败")?;
+            .context("Could not connect to Hugging Face")?;
         match response.status() {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                bail!("模型不存在或需要授权，只支持公开模型")
+                bail!("This model is missing or requires authorization. Choose a public model.")
             }
-            StatusCode::NOT_FOUND => bail!("找不到该模型或版本"),
+            StatusCode::NOT_FOUND => bail!("Model or revision not found"),
             _ => {}
         }
         let model: Model = response
             .error_for_status()?
             .json()
             .await
-            .context("无法读取模型文件清单")?;
+            .context("Could not read the model's file list")?;
         ensure!(
             !model.private && model.gated == false,
-            "只支持无需授权即可访问的公开模型"
+            "Choose a public model that requires no authorization"
         );
         if valid_hex(revision, 40) {
-            ensure!(model.sha == revision, "Hub 返回的提交和请求不一致");
+            ensure!(
+                model.sha == revision,
+                "The Hub returned a different commit than requested"
+            );
         }
         let mut files: Vec<_> = model
             .siblings
@@ -213,8 +224,11 @@ impl Hub {
             commit: model.sha,
             files,
         };
-        ensure!(valid_hex(&snapshot.commit, 40), "无效的 Hub 提交 ID");
-        ensure!(!snapshot.files.is_empty(), "没有可用的公开 LFS 权重文件");
+        ensure!(valid_hex(&snapshot.commit, 40), "Invalid Hub commit ID");
+        ensure!(
+            !snapshot.files.is_empty(),
+            "No public LFS weight files found"
+        );
         // Only the selected subset needs to fit a torrent and the destination filesystem.
         Ok(snapshot)
     }
@@ -236,7 +250,7 @@ impl Hub {
         start: u64,
         end: u64,
     ) -> Result<reqwest::Response> {
-        ensure!(start <= end && end < size, "无效的 HTTP 字节区间");
+        ensure!(start <= end && end < size, "Invalid HTTP byte range");
         let mut req = self
             .client
             .get(url.clone())
@@ -258,17 +272,17 @@ impl Hub {
                     .get(header::CONTENT_RANGE)
                     .and_then(|v| v.to_str().ok())
                     == Some(&expected),
-                "WebSeed 返回了错误的 Content-Range，预期 {expected}"
+                "Unexpected WebSeed Content-Range. Expected {expected}"
             );
         } else {
             ensure!(
                 whole && resp.status() == StatusCode::OK,
-                "HTTP 源未按要求返回字节区间"
+                "The HTTP server did not return the requested byte range"
             );
         }
         ensure!(
             resp.content_length().is_none_or(|n| n == end - start + 1),
-            "HTTP 响应长度不匹配"
+            "Unexpected HTTP response length"
         );
         Ok(resp)
     }
@@ -285,10 +299,13 @@ impl Hub {
         let len = (end - start + 1) as usize;
         let mut bytes = Vec::with_capacity(len);
         while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
-            ensure!(bytes.len() + chunk.len() <= len, "WebSeed 返回字节过多");
+            ensure!(
+                bytes.len() + chunk.len() <= len,
+                "The WebSeed returned more bytes than requested"
+            );
             bytes.extend_from_slice(&chunk);
         }
-        ensure!(bytes.len() == len, "WebSeed 响应不完整");
+        ensure!(bytes.len() == len, "Incomplete WebSeed response");
         Ok(bytes)
     }
 
@@ -309,7 +326,10 @@ impl Hub {
                 .open(&path)
                 .await?;
             let mut offset = file.metadata().await?.len();
-            ensure!(offset <= spec.size, "本地临时文件大于源文件");
+            ensure!(
+                offset <= spec.size,
+                "The partial download is larger than the source file"
+            );
             progress(previous + offset, 0);
             for attempt in 0..4 {
                 if offset == spec.size {
@@ -322,20 +342,20 @@ impl Hub {
                     while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
                         ensure!(
                             offset + chunk.len() as u64 <= spec.size,
-                            "下载数据超出预期大小"
+                            "Downloaded data exceeds the expected size"
                         );
                         file.write_all(&chunk).await?;
                         offset += chunk.len() as u64;
                         progress(previous + offset, chunk.len() as u64);
                     }
-                    ensure!(offset == spec.size, "HTTP 响应提前结束");
+                    ensure!(offset == spec.size, "The HTTP response ended early");
                     Ok::<_, anyhow::Error>(())
                 }
                 .await;
                 if let Err(error) = result {
                     file.flush().await?;
                     if attempt == 3 {
-                        return Err(error).context(format!("下载 {} 失败", spec.path));
+                        return Err(error).context(format!("Could not download {}", spec.path));
                     }
                     offset = file.metadata().await?.len();
                     sleep(Duration::from_secs(1 << attempt)).await;

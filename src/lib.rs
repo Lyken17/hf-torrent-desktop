@@ -34,7 +34,10 @@ unsafe extern "C" fn hf_start(folder: *const c_char) -> *mut c_char {
         let guard = runtime.enter();
         let engine = engine::Engine::new(folder.into(), hub::Hub::new()?)?;
         drop(guard);
-        anyhow::ensure!(APP.set((runtime, engine)).is_ok(), "应用已经启动");
+        anyhow::ensure!(
+            APP.set((runtime, engine)).is_ok(),
+            "HF Torrent is already running"
+        );
         Ok(())
     };
     match start() {

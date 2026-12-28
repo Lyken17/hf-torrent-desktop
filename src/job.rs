@@ -105,7 +105,7 @@ async fn read_torrent_bytes(path: &Path) -> Result<Vec<u8>> {
     let meta = fs::symlink_metadata(path).await?;
     ensure!(
         meta.is_file() && meta.len() <= MAX_META as u64,
-        "请选择不超过 16 MiB 的 .torrent 文件"
+        "Choose a .torrent file no larger than 16 MiB"
     );
     Ok(fs::read(path).await?)
 }
@@ -124,7 +124,10 @@ async fn save_export(path: &Path, torrent: &Torrent) -> Result<()> {
         // Only refresh old tracker metadata for the same repo and full info dictionary.
         let mut original = Torrent::parse(&previous)?;
         original.replace_trackers(torrent.trackers().cloned().collect());
-        ensure!(original.encode()? == bytes, "已存在的种子与本地权重不一致");
+        ensure!(
+            original.encode()? == bytes,
+            "The existing torrent does not match the local weights"
+        );
     }
     crate::engine::save_atomic(path, &bytes)
 }
@@ -132,7 +135,7 @@ async fn save_export(path: &Path, torrent: &Torrent) -> Result<()> {
 pub fn check_dir(dir: &Path) -> Result<()> {
     ensure!(
         dir.symlink_metadata()?.is_dir(),
-        "目录不存在或为符号链接：{}",
+        "The folder is missing or is a symbolic link ({})",
         dir.display()
     );
     Ok(())
@@ -154,7 +157,7 @@ fn prepare_files(dir: &Path, snapshot: &Snapshot) -> Result<()> {
         match path.symlink_metadata() {
             Ok(meta) => ensure!(
                 meta.is_file() && meta.nlink() == 1,
-                "无效的已有文件：{}",
+                "Invalid existing file ({})",
                 path.display()
             ),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -183,13 +186,16 @@ impl Job {
         if !path.try_exists()? {
             return Ok(None);
         }
-        check_dir(path.parent().context("种子目录不存在")?)?;
+        check_dir(path.parent().context("Torrent folder not found")?)?;
         let original = read_torrent_bytes(path).await?;
         let mut torrent = Torrent::parse(&original)?;
         torrent.matches(&self.snapshot)?;
         let hash = hex::encode(torrent.hash()?);
         if let Some(expected) = expected_hash {
-            ensure!(hash == expected, "种子与任务的 Info Hash 不一致");
+            ensure!(
+                hash == expected,
+                "The torrent's info hash differs from the transfer's info hash"
+            );
         }
         torrent.replace_trackers(settings.trackers.clone());
         let bytes = torrent.encode()?;
@@ -212,8 +218,8 @@ impl Job {
         let export = self
             .sync_metadata(&self.torrent_file(), hash, settings)
             .await;
-        source.context("更新缓存种子失败")?;
-        export.context("更新分享种子失败")?;
+        source.context("Could not update the cached torrent")?;
+        export.context("Could not update the shared torrent")?;
         Ok(())
     }
 
@@ -239,7 +245,7 @@ impl Job {
         mut settings: watch::Receiver<Arc<Settings>>,
     ) -> Result<()> {
         self.snapshot.validate()?;
-        check_dir(&self.dir).context("任务目录不可用")?;
+        check_dir(&self.dir).context("The transfer folder is unavailable")?;
         let final_dir = self.dir.join("weights");
         let incoming = self.dir.join(".partial");
         let net = Network {
@@ -293,8 +299,8 @@ impl Job {
                         && stats.peers == 0
                     {
                         bail!(
-                            "WebSeed 长时间无进度，{}。请检查网络后重试",
-                            stats.warning.as_deref().unwrap_or("未连接到可用源")
+                            "WebSeed stalled ({}). Check your connection and try again.",
+                            stats.warning.as_deref().unwrap_or("no sources connected")
                         );
                     }
                     {
@@ -317,7 +323,7 @@ impl Job {
                             (role == Role::Peers
                                 && stats.peers == 0
                                 && last_progress.elapsed() > Duration::from_secs(5))
-                            .then(|| "等待做种者连接，可切换到混合模式启用 WebSeed。".into())
+                            .then(|| "Waiting for a seeder. Choose Enable WebSeed to download missing pieces from Hugging Face.".into())
                         });
                     }
                     if stats.finished {
@@ -354,13 +360,16 @@ impl Job {
                         .join(format!(".failed-{}", crate::engine::next_id()));
                     fs::rename(&incoming, &failed)
                         .await
-                        .context("隔离未通过校验的临时文件失败")?;
+                        .context("Could not move the unverified files to a separate folder")?;
                 }
                 return Err(error);
             }
         };
         if let Some(source) = source {
-            ensure!(torrent.hash()? == source.hash()?, "下载后种子校验不一致")
+            ensure!(
+                torrent.hash()? == source.hash()?,
+                "The downloaded weights do not match the source torrent"
+            )
         }
         if !exists {
             fs::rename(&incoming, &final_dir).await?
@@ -402,7 +411,10 @@ impl Job {
             }
             current = new;
             let stats = swarm.stats()?;
-            ensure!(stats.finished, "本地文件已更改，做种停止");
+            ensure!(
+                stats.finished,
+                "Seeding stopped because the local files changed"
+            );
             let now = Instant::now();
             time.millis = previous_ms.saturating_add((now - started).as_millis() as u64);
             let remaining = time.remaining(current.max_upload_seconds);

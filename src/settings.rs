@@ -36,12 +36,18 @@ impl Settings {
     }
 
     pub fn validated(mut self) -> Result<Self> {
-        ensure!(self.max_upload_seconds <= u32::MAX as u64, "上传时限过长");
+        ensure!(
+            self.max_upload_seconds <= u32::MAX as u64,
+            "The seeding time limit is too long"
+        );
         let mut seen = HashSet::new();
         let mut unique = vec![];
         for (i, line) in self.trackers.iter().enumerate() {
             let url = tracker_url(line.trim()).with_context(|| {
-                format!("第 {} 个 Tracker 地址无效，请检查协议、主机和端口", i + 1)
+                format!(
+                    "Invalid tracker URL at position {}. Check the protocol, host, and port.",
+                    i + 1
+                )
             })?;
             if seen.insert(url) {
                 unique.push(line.trim().to_string());
@@ -49,7 +55,7 @@ impl Settings {
         }
         ensure!(
             unique.len() <= MAX_TRACKERS,
-            "最多可配置 {MAX_TRACKERS} 个 Tracker"
+            "You can configure up to {MAX_TRACKERS} trackers"
         );
         self.trackers = unique;
         Ok(self)
@@ -91,7 +97,10 @@ pub struct ImportPreview {
 
 impl ImportPreview {
     pub fn parse(text: &str) -> Result<Self> {
-        ensure!(text.len() <= MAX_LIST_BYTES, "Tracker 清单超过 1 MiB");
+        ensure!(
+            text.len() <= MAX_LIST_BYTES,
+            "The tracker list exceeds 1 MiB"
+        );
         let mut result = Self::default();
         let mut seen = HashSet::new();
         for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
@@ -110,11 +119,11 @@ impl ImportPreview {
         }
         ensure!(
             !result.trackers.is_empty(),
-            "未找到有效的 Tracker。请检查清单内容，支持 UDP、HTTP 和 HTTPS 地址。"
+            "No valid trackers found. Check the list for UDP, HTTP, or HTTPS URLs."
         );
         ensure!(
             result.trackers.len() <= MAX_TRACKERS,
-            "清单超过 {MAX_TRACKERS} 个 Tracker，请分批筛选"
+            "The list contains more than {MAX_TRACKERS} trackers. Import a smaller selection."
         );
         Ok(result)
     }
@@ -122,7 +131,7 @@ impl ImportPreview {
     pub async fn fetch(source: &str) -> Result<Self> {
         let url = parse_url(source.trim())
             .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .context("请输入有效的 HTTP 或 HTTPS 清单网址")?;
+            .context("Enter a valid HTTP or HTTPS URL for the tracker list")?;
         let mut response = reqwest::Client::builder()
             .user_agent("HF Torrent/0.1")
             .timeout(Duration::from_secs(20))
@@ -131,18 +140,18 @@ impl ImportPreview {
             .send()
             .await
             .map_err(|err| err.without_url())
-            .context("读取清单失败")?
+            .context("Could not fetch the tracker list")?
             .error_for_status()
             .map_err(|err| err.without_url())?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|err| err.without_url())? {
             ensure!(
                 bytes.len() + chunk.len() <= MAX_LIST_BYTES,
-                "Tracker 清单超过 1 MiB"
+                "The tracker list exceeds 1 MiB"
             );
             bytes.extend_from_slice(&chunk);
         }
-        let text = std::str::from_utf8(&bytes).context("清单需要使用 UTF-8 编码")?;
+        let text = std::str::from_utf8(&bytes).context("The tracker list must use UTF-8")?;
         if !text.contains('<') {
             return Self::parse(text);
         }

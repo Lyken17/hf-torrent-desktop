@@ -2,15 +2,15 @@ import SwiftUI
 
 private extension TrackerStatus {
     var result: String {
-        if let n = report?.peers { return "返回 \(n) 个节点" }
+        if let n = report?.peers { return n == 1 ? "1 peer returned" : "\(n) peers returned" }
         switch report?.error {
-        case "timeout": return "请求超时"
-        case "connect": return "连接失败"
-        case "dns": return "解析失败"
-        case "http": return "HTTP 错误"
-        case "response": return "通告被拒或响应无效"
-        case "udp": return "UDP 请求失败"
-        default: return "等待响应"
+        case "timeout": return "Request timed out"
+        case "connect": return "Connection failed"
+        case "dns": return "DNS lookup failed"
+        case "http": return "HTTP error"
+        case "response": return "Announce rejected or invalid response"
+        case "udp": return "UDP request failed"
+        default: return "Waiting for a response"
         }
     }
 
@@ -40,20 +40,20 @@ struct TrackerDetails: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                SectionTitle(title: "Tracker 连接信息")
+                SectionTitle(title: "Tracker Responses")
                 Spacer()
-                SettingsLink { Label("管理全局列表", systemImage: "gearshape") }
+                SettingsLink { Label("Manage Global Trackers", systemImage: "gearshape") }
                     .buttonStyle(.borderless)
             }
-            Text("显示本任务每个 Tracker 最近一次通告的结果。返回的节点可能重复或无法连接。")
+            Text("These are the latest responses for this transfer. Trackers may return duplicate or unreachable peers.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Picker("状态", selection: $filter) {
-                Text("全部 \(all.count)").tag(0)
-                Text("成功 \(success)").tag(1)
-                Text("等待 \(pending)").tag(2)
-                Text("失败 \(all.count - success - pending)").tag(3)
+            Picker("Status", selection: $filter) {
+                Text("All \(all.count)").tag(0)
+                Text("Success \(success)").tag(1)
+                Text("Pending \(pending)").tag(2)
+                Text("Failed \(all.count - success - pending)").tag(3)
             }.pickerStyle(.segmented).labelsHidden()
-            TextField("按地址筛选", text: $search).textFieldStyle(.roundedBorder)
+            TextField("Filter by URL", text: $search).textFieldStyle(.roundedBorder)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(visible) { item in
@@ -71,13 +71,13 @@ struct TrackerDetails: View {
                             }
                             Spacer()
                             Button { copyText(item.url) } label: { Image(systemName: "doc.on.doc") }
-                                .buttonStyle(.plain).help("复制 Tracker 地址")
+                                .buttonStyle(.plain).help("Copy tracker URL")
                         }.padding(.vertical, 9)
                         Divider()
                     }
                 }
             }.overlay {
-                if visible.isEmpty { Text("没有匹配的 Tracker").foregroundStyle(.secondary) }
+                if visible.isEmpty { Text("No matching trackers").foregroundStyle(.secondary) }
             }
         }.padding(18).frame(width: 460, height: 442)
     }
