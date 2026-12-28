@@ -151,11 +151,11 @@ struct NewDownload: View {
                         Spacer()
                         if store.hasTorrent {
                             Picker("Download Mode", selection: $store.mode) {
-                                Text("HTTP(S)").tag("http")
                                 Text("Hybrid").tag("hybrid")
+                                Text("HTTPS").tag("http")
                                 Text("BitTorrent Only").tag("peers")
                             }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                        } else { CapsuleLabel(title: "HTTP(S)") }
+                        } else { CapsuleLabel(title: "HTTPS") }
                     }
                     Text(modeDescription).font(.callout).foregroundStyle(.secondary)
                 }.padding(.horizontal, 16).padding(.vertical, 13)

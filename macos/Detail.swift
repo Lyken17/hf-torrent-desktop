@@ -204,7 +204,7 @@ struct DetailView: View {
         switch row.job.mode {
         case "hybrid": "Hybrid"
         case "peers": "BitTorrent Only"
-        default: "HTTP(S)"
+        default: "HTTPS"
         }
     }
 

@@ -86,6 +86,8 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     print("PASS native settings + manual tracker preview + timed seeding")
     store.lookup()
     await waitFor("model") { store.validSelection && store.hasTorrent }
+    guard store.mode == "hybrid" else { exit(16) }
+    await save("modes")
     guard await store.localWeights(for: store.state.preview!.snapshot).count == 1 else { exit(15) }
     store.paths.insert("flax_model.msgpack")
     await waitFor("overlapping selection") { store.mode == "http" && store.chosen.count == 2 }

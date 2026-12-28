@@ -37,8 +37,8 @@ HF Torrent lists public weight files with LFS SHA-256 digests from the Hub API. 
 
 | Download mode | How it works |
 | --- | --- |
-| HTTP(S) | Download directly from Hugging Face. Interrupted transfers resume from the size of the partial file. Use this mode to create the first torrent for a set of weights. |
 | Hybrid | Connect to BitTorrent peers first, then use the Hugging Face WebSeed alongside them to fill in missing pieces. |
+| HTTPS | Download directly from Hugging Face. Interrupted transfers resume from the size of the partial file. Use this mode to create the first torrent for a set of weights. |
 | BitTorrent Only | Download weights exclusively from peers. If no peers are available, choose **Enable WebSeed** in the transfer menu to switch to Hybrid. |
 
 Each torrent identifies an exact set of files at a specific commit. The app bundles the OPT-125M example. For any other file set, import a matching HF Torrent file to enable BitTorrent modes. The app has no public torrent index. Even in BitTorrent Only mode, it retrieves a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
@@ -100,7 +100,7 @@ To connect directly, copy the TCP listening port from the seeding Mac and enter 
 ## Seeding and storage
 
 - **Seed after verification** is on by default. Turn it off before downloading, or stop and restart seeding from the transfer view. Closing the main window keeps the app running in the menu bar. Quitting the app or putting the Mac to sleep stops transfers. On relaunch, active transfers resume and paused transfers stay paused.
-- Other peers and trackers may see your IP address and the torrent's info hash. Only share weights you have permission to redistribute. For a direct Hub download without seeding, select **HTTP(S)** and turn off **Seed after verification**.
+- Other peers and trackers may see your IP address and the torrent's info hash. Only share weights you have permission to redistribute. For a direct Hub download without seeding, select **HTTPS** and turn off **Seed after verification**.
 - Each transfer has its own shareable `.torrent` file and seeding timer. Removing a transfer stops it and removes its record while keeping the files and torrent on disk. Older transfers retain their original `weights/` paths.
 - Transfer records, cached torrents, and `settings.json` live in `~/Library/Application Support/HF Torrent/Jobs/`. Each transfer's `.time` file records elapsed seeding time and whether the limit was reached. The app saves the timer every 15 seconds and on pause, stop, or normal exit. A forced quit or power loss may discard the latest interval.
 - Traffic counters reset when the app restarts. Hybrid downloads can request duplicate pieces, so transferred bytes may differ from the size of verified files.
