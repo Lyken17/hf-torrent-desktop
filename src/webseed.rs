@@ -67,7 +67,10 @@ impl WebSeed {
 
     // A v1 piece may span files. Range coordinates always refer to one file.
     pub async fn piece(&self, index: usize) -> Result<Vec<u8>> {
-        ensure!(index < self.torrent.info.pieces.len() / 20, "分片索引无效");
+        ensure!(
+            index < self.torrent.info.pieces.len() / 20,
+            "Invalid piece index"
+        );
         let start = (index * PIECE) as u64;
         let end = (start + PIECE as u64).min(self.snapshot.total());
         let mut data = Vec::with_capacity((end - start) as usize);
@@ -93,7 +96,7 @@ impl WebSeed {
         }
         ensure!(
             Sha1::digest(&data)[..] == self.torrent.info.pieces[20 * index..20 * index + 20],
-            "WebSeed 第 {index} 片与种子不一致"
+            "WebSeed piece {index} does not match the torrent"
         );
         Ok(data)
     }
@@ -125,7 +128,7 @@ impl WebSeed {
             &hello[..20] == b"\x13BitTorrent protocol"
                 && hello[28..48] == self.torrent.hash()?
                 && hello[48..] == self.client_id,
-            "不是本次任务的本机连接"
+            "Expected a local connection for this transfer"
         );
         hello[20..28].fill(0);
         hello[48..].copy_from_slice(&librqbit::generate_azereus_style(*b"WS", (0, 1, 0, 0)).0);
@@ -156,20 +159,22 @@ impl WebSeed {
             if n == 0 {
                 continue;
             }
-            ensure!(n <= frame.len(), "异常请求长度");
+            ensure!(n <= frame.len(), "Invalid request length");
             socket.read_exact(&mut frame[..n]).await?;
             if frame[0] != 6 {
                 continue;
             }
-            ensure!(n == 13, "异常分片请求");
+            ensure!(n == 13, "Invalid piece request");
             let field = |i: usize| u32::from_be_bytes(frame[i..i + 4].try_into().unwrap()) as usize;
             let (index, offset, len) = (field(1), field(5), field(9));
-            ensure!(len <= 16384 && index < count, "分片请求越界");
+            ensure!(len <= 16384 && index < count, "Piece request out of bounds");
             if cached != Some(index) {
                 piece = self.fetch(index).await?;
                 cached = Some(index);
             }
-            let block = piece.get(offset..offset + len).context("分片区间越界")?;
+            let block = piece
+                .get(offset..offset + len)
+                .context("Block extends beyond the piece")?;
             socket.write_u32((9 + len) as u32).await?;
             socket.write_u8(7).await?;
             socket.write_all(&frame[1..9]).await?;

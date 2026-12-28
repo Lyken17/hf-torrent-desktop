@@ -55,7 +55,7 @@ struct HFTorrent: App {
                 .onOpenURL { store.loadTorrent($0) }
                 .alert("HF Torrent", isPresented: Binding(
                     get: { store.error != nil }, set: { if !$0 { store.error = nil } }
-                )) { Button("好", role: .cancel) {} } message: { Text(store.error ?? "") }
+                )) { Button("OK", role: .cancel) {} } message: { Text(store.error ?? "") }
                 #if QA
                 .modifier(QARunner(store: store))
                 #endif
@@ -64,8 +64,8 @@ struct HFTorrent: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("新建下载") { store.selected = nil }.keyboardShortcut("n")
-                Button("导入种子…") { store.chooseTorrent() }.keyboardShortcut("o")
+                Button("New Download") { store.selected = nil }.keyboardShortcut("n")
+                Button("Import Torrent…") { store.chooseTorrent() }.keyboardShortcut("o")
             }
         }
         Settings {
@@ -81,12 +81,12 @@ struct Tray: View {
     @ObservedObject var store: Store
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Button("打开 HF Torrent") {
+        Button("Open HF Torrent") {
             openWindow(id: "transfers")
             NSApp.activate(ignoringOtherApps: true)
         }
         Divider()
-        if store.state.rows.isEmpty { Text("暂无传输任务") }
+        if store.state.rows.isEmpty { Text("No transfers yet") }
         ForEach(store.state.rows) { row in
             Button("\(row.job.snapshot.name) · \(row.progress.title)") {
                 store.selected = row.id
@@ -95,8 +95,8 @@ struct Tray: View {
             }
         }
         Divider()
-        SettingsLink { Text("设置…") }
-        Button("退出 HF Torrent") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        SettingsLink { Text("Settings…") }
+        Button("Quit HF Torrent") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }
 
@@ -132,7 +132,7 @@ struct Sidebar: View {
             Button { store.selected = nil } label: {
                 HStack {
                     Image(systemName: "plus.circle.fill").font(.system(size: 17))
-                    Text("新建下载").fontWeight(.semibold)
+                    Text("New Download").fontWeight(.semibold)
                     Spacer()
                     Text("⌘N").font(.caption).foregroundStyle(.secondary)
                 }.padding(.horizontal, 12).frame(height: 38)
@@ -143,7 +143,7 @@ struct Sidebar: View {
             }.buttonStyle(.plain).padding(.horizontal, 12)
 
             HStack {
-                Text("传输任务")
+                Text("Transfers")
                 Spacer()
                 Text("\(store.state.rows.count)").monospacedDigit()
             }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
@@ -152,7 +152,7 @@ struct Sidebar: View {
                 if store.state.rows.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "tray").font(.system(size: 25, weight: .light))
-                        Text("暂无传输任务").font(.callout)
+                        Text("No transfers yet").font(.callout)
                     }.frame(maxWidth: .infinity).padding(.vertical, 38).foregroundStyle(.tertiary)
                 } else {
                     LazyVStack(spacing: 6) {
@@ -168,11 +168,12 @@ struct Sidebar: View {
             HStack {
                 Image(systemName: "antenna.radiowaves.left.and.right")
                     .foregroundStyle(store.state.seeding > 0 ? Color.ocean : .secondary)
-                Text("\(store.state.seeding) 个任务做种中").font(.callout)
+                Text(store.state.seeding == 1 ? "Seeding 1 torrent" : "Seeding \(store.state.seeding) torrents")
+                    .font(.callout)
                 Spacer()
                 SettingsLink {
                     Image(systemName: "gearshape").font(.system(size: 16))
-                }.buttonStyle(.plain).help("设置  ⌘,").accessibilityLabel("设置")
+                }.buttonStyle(.plain).help("Settings  ⌘,").accessibilityLabel("Settings")
             }.padding(20).foregroundStyle(.secondary)
         }
         .background(.regularMaterial)
@@ -192,7 +193,7 @@ struct SidebarRow: View {
                 Spacer()
             }
             Text(row.job.snapshot.files.count == 1 ? row.job.snapshot.files[0].path :
-                 "\(row.job.snapshot.files.count) 个权重文件")
+                 "\(row.job.snapshot.files.count) weight files")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if !p.finished { ProgressView(value: row.ratio).controlSize(.small) }
             HStack {

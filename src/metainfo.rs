@@ -90,7 +90,7 @@ impl Torrent {
 
     pub fn encode(&self) -> Result<Vec<u8>> {
         let bytes = to_bytes(self)?;
-        ensure!(bytes.len() <= MAX_META, "种子元数据过大");
+        ensure!(bytes.len() <= MAX_META, "Torrent metadata is too large");
         Ok(bytes)
     }
 
@@ -106,7 +106,7 @@ impl Torrent {
                 s.strip_prefix("https://huggingface.co/")?
                     .strip_suffix("/resolve/")
             })
-            .context("仅支持带 Hugging Face /resolve/ WebSeed 的 HF Torrent 种子")?;
+            .context("Open an HF Torrent file with a Hugging Face /resolve/ WebSeed URL")?;
         validate_repo(repo)?;
         Ok(repo)
     }
@@ -114,16 +114,16 @@ impl Torrent {
     pub fn matches(&self, snapshot: &Snapshot) -> Result<()> {
         ensure!(
             self.repo()? == snapshot.repo && self.info.name == snapshot.commit,
-            "种子与模型版本不一致"
+            "The torrent does not match this model revision"
         );
         ensure!(
             self.info.files == entries(snapshot),
-            "种子文件列表或大小与 Hub 不一致"
+            "The torrent's file list or sizes differ from the Hub metadata"
         );
         let count = snapshot.total().div_ceil(self.info.piece_length as u64);
         ensure!(
             self.info.pieces.len() as u64 == count * 20,
-            "种子分片数量不正确"
+            "Incorrect piece count in the torrent"
         );
         Ok(())
     }
@@ -131,18 +131,27 @@ impl Torrent {
     // Never pass arbitrary tracker, mirror, filename or peer URLs from an imported file
     // to the client. Only the canonical info dict participates in the swarm identity.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        ensure!(bytes.len() <= MAX_META, "种子文件超过 16 MiB");
-        let t: Self = from_bytes(bytes).context("无法解析 HF Torrent 种子")?;
-        ensure!(t.encode()? == bytes, "种子编码不是标准 bencode");
+        ensure!(bytes.len() <= MAX_META, "The torrent file exceeds 16 MiB");
+        let t: Self = from_bytes(bytes).context("Could not parse the HF Torrent file")?;
+        ensure!(
+            t.encode()? == bytes,
+            "The torrent does not use canonical bencoding"
+        );
         let repo = t.repo()?.to_owned();
-        ensure!(valid_hex(&t.info.name, 40), "种子未固定到模型提交");
+        ensure!(
+            valid_hex(&t.info.name, 40),
+            "The torrent must specify an exact model commit"
+        );
         ensure!(
             t.info.piece_length == PIECE,
-            "只支持 4 MiB 分片的 HF Torrent 种子"
+            "HF Torrent requires 4 MiB pieces"
         );
-        ensure!(!t.info.files.is_empty(), "种子不含文件");
+        ensure!(!t.info.files.is_empty(), "The torrent contains no files");
         for f in &t.info.files {
-            ensure!(f.path.iter().all(|s| !s.contains('/')), "不安全的种子路径");
+            ensure!(
+                f.path.iter().all(|s| !s.contains('/')),
+                "Unsafe file path in the torrent"
+            );
             validate_path(&f.path.join("/"))?;
         }
         Ok(Self::for_repo(&repo, t.info))
@@ -167,10 +176,10 @@ impl Torrent {
         for spec in &snapshot.files {
             let mut file = File::open(dir.join(&spec.path))
                 .await
-                .with_context(|| format!("读取 {} 失败", spec.path))?;
+                .with_context(|| format!("Could not read {}", spec.path))?;
             ensure!(
                 file.metadata().await?.len() == spec.size,
-                "{} 文件长度错误",
+                "Unexpected file size for {}",
                 spec.path
             );
             let mut sha = Sha256::new();
@@ -191,7 +200,7 @@ impl Torrent {
             }
             ensure!(
                 hex::encode(sha.finalize()) == spec.sha256,
-                "{} SHA-256 与 Hub 不一致，已阻止发布和做种",
+                "The SHA-256 digest for {} differs from the Hub metadata. Torrent creation and seeding were blocked.",
                 spec.path
             );
         }

@@ -11,27 +11,27 @@ struct NewDownload: View {
                 VStack(alignment: .leading, spacing: 22) {
                     HStack {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("新建下载").font(.system(size: 26, weight: .bold))
-                            Text("从 Hugging Face 获取模型权重").foregroundStyle(.secondary)
+                            Text("New Download").font(.system(size: 26, weight: .bold))
+                            Text("Download model weights from Hugging Face").foregroundStyle(.secondary)
                         }
                         Spacer()
                         Button { store.chooseTorrent() } label: {
-                            Label("导入种子…", systemImage: "doc.badge.plus")
-                        }.controlSize(.large).help("打开 HF Torrent 文件 (⌘O)")
+                            Label("Import Torrent…", systemImage: "doc.badge.plus")
+                        }.controlSize(.large).help("Open an HF Torrent file (⌘O)")
                     }
                     HStack(alignment: .bottom, spacing: 12) {
                         VStack(alignment: .leading, spacing: 9) {
-                            SectionTitle(title: "模型仓库")
-                            TextField("组织 / 模型名称", text: $store.repo)
+                            SectionTitle(title: "Model ID")
+                            TextField("owner/model-name", text: $store.repo)
                                 .textFieldStyle(.roundedBorder).onSubmit { store.lookup() }
                         }
                         VStack(alignment: .leading, spacing: 9) {
-                            SectionTitle(title: "版本")
+                            SectionTitle(title: "Revision")
                             TextField("main", text: $store.revision)
                                 .textFieldStyle(.roundedBorder).onSubmit { store.lookup() }
                         }.frame(width: 135)
                         Button { store.lookup() } label: {
-                            Label("读取文件", systemImage: "magnifyingglass")
+                            Label("Load Files", systemImage: "magnifyingglass")
                         }.disabled(store.state.busy || store.repo.isEmpty || store.revision.isEmpty)
                     }.controlSize(.large)
 
@@ -39,30 +39,31 @@ struct NewDownload: View {
                         Card {
                             HStack(spacing: 10) {
                                 ProgressView().controlSize(.small)
-                                Text("正在读取 Hugging Face 文件清单…").foregroundStyle(.secondary)
+                                Text("Loading files from Hugging Face…").foregroundStyle(.secondary)
                             }.frame(maxWidth: .infinity).padding(48)
                         }
                     } else if let p = store.state.preview {
                         weights(p)
                         settings
                     } else {
-                        ContentUnavailableView("选择模型", systemImage: "shippingbox",
-                                               description: Text("输入模型 ID 并读取文件，或导入 .torrent 文件。"))
+                        ContentUnavailableView("Choose a Model", systemImage: "shippingbox",
+                                               description: Text("Enter a model ID and click Load Files, or import a .torrent file."))
                     }
                 }.padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 24)
             }
             Divider()
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("已选 \(store.paths.count) 个文件").foregroundStyle(.secondary).font(.callout)
+                    Text(store.paths.count == 1 ? "1 file selected" : "\(store.paths.count) files selected")
+                        .foregroundStyle(.secondary).font(.callout)
                     Text(bytes(store.chosen.reduce(0) { $0 + $1.size })).font(.title3.weight(.semibold)).monospacedDigit()
                 }
                 Spacer()
                 if !store.validSelection && store.state.preview != nil && !store.paths.isEmpty && !store.state.busy {
-                    Text("请重新读取文件").foregroundStyle(.secondary)
+                    Text("Reload the file list").foregroundStyle(.secondary)
                 }
                 Button { store.start() } label: {
-                    Label("开始下载", systemImage: "arrow.down.circle.fill")
+                    Label("Start Download", systemImage: "arrow.down.circle.fill")
                         .fontWeight(.semibold).padding(.horizontal, 18)
                 }
                 .disabled(!store.validSelection || store.submitting)
@@ -79,21 +80,21 @@ struct NewDownload: View {
         let files = p.snapshot.files.filter { filter.isEmpty || $0.path.localizedCaseInsensitiveContains(filter) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
-                SectionTitle(title: "权重文件")
+                SectionTitle(title: "Weight Files")
                 Button { copyText(p.snapshot.commit) } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
                         Text(String(p.snapshot.commit.prefix(8))).monospaced()
                     }.foregroundStyle(.secondary).font(.caption)
-                }.buttonStyle(.plain).help("复制提交 ID")
-                if p.locked { CapsuleLabel(title: "已导入种子") }
+                }.buttonStyle(.plain).help("Copy commit ID")
+                if p.locked { CapsuleLabel(title: "Imported Torrent") }
                 Spacer()
                 if !p.locked {
                     if p.snapshot.files.count > 5 {
-                        TextField("筛选文件", text: $filter).textFieldStyle(.roundedBorder).frame(width: 170)
+                        TextField("Filter files", text: $filter).textFieldStyle(.roundedBorder).frame(width: 170)
                     }
-                    Button("全选") { store.paths.formUnion(files.map(\.path)) }.buttonStyle(.link)
-                    Button("清空") { store.paths.removeAll() }.buttonStyle(.link)
+                    Button("Select All") { store.paths.formUnion(files.map(\.path)) }.buttonStyle(.link)
+                    Button("Clear") { store.paths.removeAll() }.buttonStyle(.link)
                 }
             }
             Card {
@@ -115,7 +116,7 @@ struct NewDownload: View {
                     }
                 }
                 if files.count > 4 { ScrollView { rows }.frame(height: 176) }
-                else if files.isEmpty { Text("没有匹配文件").foregroundStyle(.secondary).padding() }
+                else if files.isEmpty { Text("No matching files").foregroundStyle(.secondary).padding() }
                 else { rows }
             }.clipShape(RoundedRectangle(cornerRadius: 12))
         }
@@ -123,17 +124,17 @@ struct NewDownload: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(title: "传输设置")
+            SectionTitle(title: "Transfer Settings")
             Card {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Label("下载方式", systemImage: "arrow.down.circle")
+                        Label("Download Mode", systemImage: "arrow.down.circle")
                         Spacer()
                         if store.hasTorrent {
-                            Picker("下载方式", selection: $store.mode) {
+                            Picker("Download Mode", selection: $store.mode) {
                                 Text("HTTP(S)").tag("http")
-                                Text("混合下载").tag("hybrid")
-                                Text("仅 BT").tag("peers")
+                                Text("Hybrid").tag("hybrid")
+                                Text("BitTorrent Only").tag("peers")
                             }.labelsHidden().pickerStyle(.segmented).fixedSize()
                         } else { CapsuleLabel(title: "HTTP(S)") }
                     }
@@ -141,17 +142,17 @@ struct NewDownload: View {
                 }.padding(.horizontal, 16).padding(.vertical, 13)
                 Divider().padding(.leading, 16)
                 HStack {
-                    Label("保存到", systemImage: "folder")
+                    Label("Save to", systemImage: "folder")
                     Spacer()
                     Text((store.directory.path as NSString).abbreviatingWithTildeInPath)
                         .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                    Button("更改…") { store.chooseFolder() }
+                    Button("Change…") { store.chooseFolder() }
                 }.padding(.horizontal, 16).frame(height: 46)
                 Divider().padding(.leading, 16)
                 HStack {
-                    Label("校验通过后持续做种", systemImage: "arrow.up.circle")
+                    Label("Seed after verification", systemImage: "arrow.up.circle")
                     Spacer()
-                    Toggle("持续做种", isOn: $store.seed).toggleStyle(.switch).labelsHidden().controlSize(.small)
+                    Toggle("Keep seeding", isOn: $store.seed).toggleStyle(.switch).labelsHidden().controlSize(.small)
                 }.padding(.horizontal, 16).frame(height: 46)
             }
             if store.mode != "http" || store.seed {
@@ -159,22 +160,22 @@ struct NewDownload: View {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             Toggle(store.state.trackerCount > 0
-                                   ? "通过 \(store.state.trackerCount) 个 Tracker、DHT 和局域网发现节点"
-                                   : "通过 DHT 和局域网发现节点", isOn: $store.discovery)
+                                   ? "Find peers using \(store.state.trackerSummary), DHT, and the local network"
+                                   : "Find peers using DHT and the local network", isOn: $store.discovery)
                             Spacer()
-                            SettingsLink { Text("管理全局 Tracker…") }
+                            SettingsLink { Text("Manage Global Trackers…") }
                         }
                         if store.mode != "http" {
                             HStack {
-                                Text("直连节点")
-                                TextField("可选，例如 192.168.1.2:6881", text: $store.peer)
+                                Text("Direct Peer")
+                                TextField("Optional, e.g. 192.168.1.2:6881", text: $store.peer)
                                     .textFieldStyle(.roundedBorder)
                             }
                         }
                     }.padding(.vertical, 8)
                 } label: {
-                    Text(store.discovery ? "节点设置 · Tracker 和其他节点可见你的 IP 地址，请确认有权分享权重。" :
-                         "节点设置 · 已关闭自动发现，可指定下载节点，做种仅监听本机。")
+                    Text(store.discovery ? "Peer Settings · Trackers and peers can see your IP. Only share weights you may redistribute." :
+                         "Peer Settings · Discovery is off. You can add a peer manually. Seeding is local only.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -182,11 +183,11 @@ struct NewDownload: View {
     }
 
     private var modeDescription: String {
-        if !store.hasTorrent { return "从 Hugging Face 下载并生成种子。已有对应种子时，可导入后使用 BT。" }
+        if !store.hasTorrent { return "Download from Hugging Face and create a torrent, or import a matching torrent to use BitTorrent." }
         switch store.mode {
-        case "hybrid": return "优先连接 BT 节点，同时用 Hugging Face WebSeed 补充分片。"
-        case "peers": return "仅从 BT 节点下载权重。没有在线做种者时会等待连接。"
-        default: return "直接从 Hugging Face 下载权重，完成后生成可分享的种子。"
+        case "hybrid": return "Connect to peers first, then use the Hugging Face WebSeed to fill in missing pieces."
+        case "peers": return "Download weights from BitTorrent peers only. The transfer waits until a peer is available."
+        default: return "Download weights directly from Hugging Face and create a torrent to share."
         }
     }
 }

@@ -5,10 +5,10 @@ private enum TrackerEditor: Identifiable {
     var id: String { title }
     var title: String {
         switch self {
-        case .web: "从网页添加"
-        case .manual: "手动添加"
-        case .edit: "编辑 Tracker"
-        case .restore: "恢复内置列表"
+        case .web: "Add from Web"
+        case .manual: "Add Manually"
+        case .edit: "Edit Tracker"
+        case .restore: "Restore Default Trackers"
         }
     }
     var original: String? {
@@ -49,29 +49,29 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 9) {
-                SectionTitle(title: "上传")
+                SectionTitle(title: "Seeding")
                 Card {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack(spacing: 10) {
-                            Label("最大上传时间", systemImage: "timer")
+                            Label("Seeding Time Limit", systemImage: "timer")
                             Spacer()
                             if limited {
-                                TextField("时长", text: $amount)
+                                TextField("Duration", text: $amount)
                                     .multilineTextAlignment(.trailing).frame(width: 74)
-                                    .accessibilityLabel("最大上传时间")
-                                Picker("单位", selection: $unit) {
-                                    Text("秒").tag(1)
-                                    Text("分钟").tag(60)
-                                    Text("小时").tag(3600)
-                                    Text("天").tag(86400)
+                                    .accessibilityLabel("Seeding Time Limit")
+                                Picker("Unit", selection: $unit) {
+                                    Text(Int(amount) == 1 ? "second" : "seconds").tag(1)
+                                    Text(Int(amount) == 1 ? "minute" : "minutes").tag(60)
+                                    Text(Int(amount) == 1 ? "hour" : "hours").tag(3600)
+                                    Text(Int(amount) == 1 ? "day" : "days").tag(86400)
                                 }.labelsHidden().fixedSize()
                             } else {
-                                Text("不限时").foregroundStyle(.secondary)
+                                Text("Unlimited").foregroundStyle(.secondary)
                             }
-                            Toggle("限制上传时间", isOn: $limited)
+                            Toggle("Limit seeding time", isOn: $limited)
                                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
                         }
-                        Text("每个任务分别累计做种时长，等待节点也计时。暂停或退出应用时停止计时，到时自动停止做种。")
+                        Text("Each transfer stops seeding at its limit. Time spent waiting for peers counts. The timer stops when you pause the transfer or quit the app.")
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }.padding(15)
@@ -79,16 +79,16 @@ struct SettingsView: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 9) {
-                    SectionTitle(title: "全局 Tracker")
-                    CapsuleLabel(title: "\(trackers.count) 个地址")
+                    SectionTitle(title: "Global Trackers")
+                    CapsuleLabel(title: trackers.count == 1 ? "1 URL" : "\(trackers.count) URLs")
                     Spacer()
-                    Button { editor = .web } label: { Label("从网页添加", systemImage: "globe") }
-                    Button { editor = .manual } label: { Label("手动添加", systemImage: "plus") }
+                    Button { editor = .web } label: { Label("Add from Web", systemImage: "globe") }
+                    Button { editor = .manual } label: { Label("Add Manually", systemImage: "plus") }
                 }
                 Card {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("搜索地址或协议", text: $query).textFieldStyle(.plain)
+                        TextField("Search by URL or protocol", text: $query).textFieldStyle(.plain)
                         if !query.isEmpty {
                             Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
                                 .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -104,49 +104,49 @@ struct SettingsView: View {
                             Spacer()
                         }.contentShape(Rectangle())
                             .contextMenu {
-                                Button("编辑…") { editor = .edit(url) }
-                                Button("复制地址") { copyText(url) }
+                                Button("Edit…") { editor = .edit(url) }
+                                Button("Copy URL") { copyText(url) }
                                 Divider()
-                                Button("移除", role: .destructive) { remove([url]) }
+                                Button("Remove", role: .destructive) { remove([url]) }
                             }
                     }.listStyle(.inset).scrollContentBackground(.hidden)
                         .frame(height: 228).onDeleteCommand { remove(selected) }
                         .onChange(of: query) { _, _ in selected.formIntersection(filtered) }
                         .overlay {
                             if filtered.isEmpty {
-                                Text(trackers.isEmpty ? "尚未配置 Tracker" : "没有匹配的地址")
+                                Text(trackers.isEmpty ? "No trackers configured" : "No matching URLs")
                                     .foregroundStyle(.secondary)
                             }
                         }
                     Divider()
                     HStack(spacing: 14) {
                         Button { if let url = selected.first { editor = .edit(url) } } label: {
-                            Label("编辑", systemImage: "pencil")
+                            Label("Edit", systemImage: "pencil")
                         }.disabled(selected.count != 1)
                         Button { remove(selected) } label: {
-                            Label(selected.isEmpty ? "移除" : "移除 \(selected.count) 项", systemImage: "minus.circle")
+                            Label(selected.isEmpty ? "Remove" : "Remove (\(selected.count))", systemImage: "minus.circle")
                         }.disabled(selected.isEmpty)
                         Spacer()
-                        Button("恢复内置列表…") { editor = .restore }
+                        Button("Restore Default Trackers…") { editor = .restore }
                     }.buttonStyle(.borderless).padding(.horizontal, 14).frame(height: 36)
                 }
-                Text("列表中的每个地址都会写入所有已有和新建的种子。关闭自动发现后，任务仍保留这些地址，但不会连接它们。请勿添加含私密令牌的链接。")
+                Text("Every new and existing torrent includes all these URLs. With discovery off, the app skips tracker requests but keeps the URLs in the torrent. Keep private tokens out of this list.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Divider()
             HStack {
                 if seconds == nil {
-                    Text("请输入有效的正整数时长。").foregroundStyle(.red)
+                    Text("Enter a whole number greater than zero.").foregroundStyle(.red)
                 } else if let message {
                     Text(message).foregroundStyle(.red).lineLimit(2)
                 } else if changed {
-                    Text("有未保存的更改").foregroundStyle(.secondary)
+                    Text("Unsaved changes").foregroundStyle(.secondary)
                 } else if saved {
-                    Label("已保存", systemImage: "checkmark.circle").foregroundStyle(Color.ocean)
+                    Label("Saved", systemImage: "checkmark.circle").foregroundStyle(Color.ocean)
                 }
                 Spacer()
-                Button("撤销更改") { reload() }.disabled(!changed)
-                Button("保存更改") { save() }.buttonStyle(.borderedProminent)
+                Button("Revert Changes") { reload() }.disabled(!changed)
+                Button("Save Changes") { save() }.buttonStyle(.borderedProminent)
                     .keyboardShortcut("s").disabled(!changed || seconds == nil)
             }.frame(height: 24)
         }
@@ -244,60 +244,60 @@ private struct TrackerImportView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(mode.title).font(.title2.bold())
             if mode.isRestore {
-                Text("用随应用提供的列表替换当前地址。点击「保存更改」后生效。")
+                Text("Replace the current list with the trackers bundled with HF Torrent. Click Save Changes to apply the list.")
             } else if mode.isWeb {
-                Text("输入纯文本清单或网页的网址。网页中可识别 UDP 地址和 HTTP(S) announce 链接。")
+                Text("Enter the URL of a text list or webpage. HF Torrent looks for UDP URLs and HTTP(S) announce links on webpages.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     TextField("https://…/trackers.txt", text: $source).textFieldStyle(.roundedBorder)
-                    Menu("常用来源") {
+                    Menu("Sources") {
                         ForEach(Self.lists, id: \.self) { url in
                             Button(URL(string: url)?.host ?? url) { source = url }
                         }
                     }.fixedSize()
                 }
             } else if mode.original != nil {
-                TextField("Tracker 地址", text: $source).textFieldStyle(.roundedBorder)
+                TextField("Tracker URL", text: $source).textFieldStyle(.roundedBorder)
             } else {
-                Text("每行一个地址，支持 UDP、HTTP 和 HTTPS。UDP 地址需包含端口。")
+                Text("Enter one UDP, HTTP, or HTTPS URL per line. Include a port in each UDP URL.")
                     .foregroundStyle(.secondary)
                 TextEditor(text: $source)
                     .font(.system(.body, design: .monospaced))
                     .padding(6).frame(height: 125)
                     .background(Color.panel, in: RoundedRectangle(cornerRadius: 6))
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.3)))
-                Text("例如 udp://tracker.opentrackr.org:1337/announce")
+                Text("udp://tracker.opentrackr.org:1337/announce")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if let preview {
                 let count = additions.count
                 let duplicates = preview.duplicates + preview.trackers.count - count
                 HStack {
-                    CapsuleLabel(title: mode.isRestore ? "内置 \(count) 个" : "可添加 \(count) 个")
-                    Text("重复 \(duplicates) 个  ·  无效 \(preview.skipped) 行").foregroundStyle(.secondary)
+                    CapsuleLabel(title: mode.isRestore ? "\(count) bundled" : "\(count) to add")
+                    Text("Duplicates \(duplicates)  ·  Invalid lines \(preview.skipped)").foregroundStyle(.secondary)
                 }
                 if count > 0 {
                     List(additions, id: \.self) { Text($0).lineLimit(1).help($0) }
                         .frame(height: min(170, CGFloat(count) * 28 + 12))
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                 } else {
-                    Text("这些地址已在列表中。").foregroundStyle(.secondary)
+                    Text("All these URLs are already on the list.").foregroundStyle(.secondary)
                 }
             }
             if let error { Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 if request != nil {
                     ProgressView().controlSize(.small)
-                    Text("正在读取清单…").foregroundStyle(.secondary)
+                    Text("Loading trackers…").foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 if preview == nil {
-                    Button(mode.isWeb ? "读取清单" : "检查地址") { read() }
+                    Button(mode.isWeb ? "Load List" : "Check URLs") { read() }
                         .disabled(request != nil || (!mode.isRestore && source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    Button(mode.isRestore ? "替换列表" : mode.original == nil ? "添加到列表" : "应用编辑") {
+                    Button(mode.isRestore ? "Replace List" : mode.original == nil ? "Add to List" : "Apply Edit") {
                         apply(additions)
                         dismiss()
                     }.disabled(additions.isEmpty).keyboardShortcut(.defaultAction)

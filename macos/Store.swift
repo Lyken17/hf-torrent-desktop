@@ -82,14 +82,14 @@ struct Metrics: Decodable {
 
     var title: String {
         switch phase {
-        case "downloading": "下载中"
-        case "checking": "检查分片"
-        case "verifying": "校验权重"
-        case "seeding": "做种中"
-        case "paused": "已暂停"
-        case "ready": "已完成"
-        case "failed": "任务出错"
-        default: "准备中"
+        case "downloading": "Downloading"
+        case "checking": "Checking Pieces"
+        case "verifying": "Verifying Weights"
+        case "seeding": "Seeding"
+        case "paused": "Paused"
+        case "ready": "Complete"
+        case "failed": "Failed"
+        default: "Preparing"
         }
     }
 
@@ -119,6 +119,7 @@ struct Dashboard: Decodable {
     var settings = TransferSettings()
     var settingsReply: SettingsReply?
     var trackerCount: Int { settings.trackers.count }
+    var trackerSummary: String { trackerCount == 1 ? "1 tracker" : "\(trackerCount) trackers" }
     var rows: [Transfer] = []
     var busy = false
     var preview: Preview?
@@ -252,13 +253,13 @@ final class Store: ObservableObject {
                 if active && activity == nil {
                     activity = ProcessInfo.processInfo.beginActivity(
                         options: [.userInitiatedAllowingIdleSystemSleep, .automaticTerminationDisabled],
-                        reason: "模型权重传输和做种")
+                        reason: "Transferring and seeding model weights")
                 } else if !active, let activity {
                     ProcessInfo.processInfo.endActivity(activity)
                     self.activity = nil
                 }
                 state = next
-            } catch { self.error = "读取任务状态失败 \(error)" }
+            } catch { self.error = "Could not read transfer status (\(error))" }
         }
         let now = Date()
         let elapsed = now.timeIntervalSince(lastSample)
@@ -292,7 +293,7 @@ final class Store: ObservableObject {
 
     func chooseTorrent() {
         let panel = NSOpenPanel()
-        panel.title = "导入 HF Torrent 种子"
+        panel.title = "Import HF Torrent File"
         panel.allowedContentTypes = [UTType(filenameExtension: "torrent") ?? .data]
         if panel.runModal() == .OK, let url = panel.url { loadTorrent(url) }
     }
@@ -321,7 +322,7 @@ final class Store: ObservableObject {
         let source = URL(fileURLWithPath: row.torrentFile)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = source.lastPathComponent
-        panel.title = "导出种子"
+        panel.title = "Export Torrent"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try Data(contentsOf: source).write(to: url, options: .atomic) }
         catch { self.error = error.localizedDescription }

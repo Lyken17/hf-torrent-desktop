@@ -10,12 +10,13 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleLocalizations</key><array><string>en</string></array>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>发现同一局域网内的 BitTorrent 节点并传输你选择的模型权重。</string>
+    <string>HF Torrent uses your local network to find BitTorrent peers and transfer the model weights you select.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
