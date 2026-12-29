@@ -16,12 +16,13 @@ use sha1::{Digest, Sha1};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    time::{sleep, timeout},
+    sync::OnceCell,
+    time::{Instant, sleep, timeout},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    hub::{Hub, Snapshot},
+    hub::{Hub, Site, Snapshot},
     metainfo::{PIECE, Torrent},
     storage::Files,
 };
@@ -29,21 +30,85 @@ use crate::{
 #[derive(Default)]
 pub struct Counters {
     pub delivered: AtomicU64,
-    pub http: AtomicU64,
+    pub hugging_face: AtomicU64,
+    pub hf_mirror: AtomicU64,
     pub live: AtomicU32,
     pub error: Mutex<Option<String>>,
 }
 
+pub const MAX_WORKERS: usize = 3;
+type SharedPiece = Arc<OnceCell<Vec<u8>>>;
+
+// rqbit can reassign a slow piece to another worker. Keep one in-flight
+// request and one verified buffer for that piece across both connections.
+#[derive(Default)]
+struct State {
+    pieces: Vec<(usize, SharedPiece)>,
+    next: Site,
+    failed: Option<(Site, Instant)>,
+}
+
+impl State {
+    fn slot(&mut self, index: usize) -> SharedPiece {
+        if let Some((_, slot)) = self.pieces.iter().find(|(i, _)| *i == index) {
+            return slot.clone();
+        }
+        // Every worker releases its previous slot before asking for a new one.
+        if self.pieces.len() >= MAX_WORKERS
+            && let Some(i) = self
+                .pieces
+                .iter()
+                .position(|(_, slot)| Arc::strong_count(slot) == 1)
+        {
+            self.pieces.remove(i);
+        }
+        let slot = SharedPiece::default();
+        self.pieces.push((index, slot.clone()));
+        slot
+    }
+
+    fn select(&mut self) -> Site {
+        if let Some((site, until)) = self.failed
+            && Instant::now() < until
+        {
+            return site.other();
+        }
+        let site = self.next;
+        self.next = site.other();
+        site
+    }
+}
+
 pub struct WebSeed {
-    pub hub: Hub,
-    pub snapshot: Snapshot,
-    pub files: Files,
-    pub torrent: Torrent,
-    pub client_id: [u8; 20],
-    pub counters: Arc<Counters>,
+    hub: Hub,
+    snapshot: Snapshot,
+    files: Files,
+    torrent: Torrent,
+    client_id: [u8; 20],
+    counters: Arc<Counters>,
+    state: Mutex<State>,
 }
 
 impl WebSeed {
+    pub fn new(
+        hub: &Hub,
+        snapshot: &Snapshot,
+        files: &Files,
+        torrent: &Torrent,
+        client_id: [u8; 20],
+        counters: Arc<Counters>,
+    ) -> Self {
+        Self {
+            hub: hub.clone(),
+            snapshot: snapshot.clone(),
+            files: files.clone(),
+            torrent: torrent.clone(),
+            client_id,
+            counters,
+            state: Mutex::default(),
+        }
+    }
+
     pub async fn listen(
         self: &Arc<Self>,
         cancel: CancellationToken,
@@ -70,7 +135,7 @@ impl WebSeed {
     }
 
     // A v1 piece may span files. Range coordinates always refer to one file.
-    pub async fn piece(&self, index: usize) -> Result<Vec<u8>> {
+    async fn piece(&self, index: usize, site: Site) -> Result<Vec<u8>> {
         ensure!(
             index < self.torrent.info.pieces.len() / 20,
             "Invalid piece index"
@@ -91,11 +156,22 @@ impl WebSeed {
                     data.resize(at + len as usize, 0);
                     local.read_exact(&mut data[at..]).await?;
                 } else {
+                    let counter = match site {
+                        Site::HuggingFace => &self.counters.hugging_face,
+                        Site::HfMirror => &self.counters.hf_mirror,
+                    };
                     let bytes = self
                         .hub
-                        .range(&self.snapshot, file, offset, offset + len - 1)
+                        .range(
+                            site,
+                            &self.snapshot,
+                            file,
+                            offset..=offset + len - 1,
+                            |received| {
+                                counter.fetch_add(received, Ordering::Relaxed);
+                            },
+                        )
                         .await?;
-                    self.counters.http.fetch_add(len, Ordering::Relaxed);
                     data.extend_from_slice(&bytes);
                 }
             }
@@ -112,16 +188,33 @@ impl WebSeed {
     }
 
     async fn fetch(&self, index: usize) -> Result<Vec<u8>> {
+        let dual = self.hub.has_mirror();
+        let mut site = if dual {
+            self.state.lock().unwrap().select()
+        } else {
+            Site::HuggingFace
+        };
         for attempt in 0..3 {
-            match self.piece(index).await {
+            match self.piece(index, site).await {
                 Ok(data) => {
                     *self.counters.error.lock().unwrap() = None;
                     return Ok(data);
                 }
-                Err(e) => {
-                    *self.counters.error.lock().unwrap() = Some(format!("{e:#}"));
+                Err(error) => {
+                    let error = error.context(format!("WebSeed {}", site.base()));
+                    if dual {
+                        self.state.lock().unwrap().failed =
+                            Some((site, Instant::now() + Duration::from_secs(30)));
+                        site = site.other();
+                        // Retry the entire piece immediately, including when
+                        // the first source returned a bad range or piece hash.
+                        if attempt == 0 {
+                            continue;
+                        }
+                    }
+                    *self.counters.error.lock().unwrap() = Some(format!("{error:#}"));
                     if attempt == 2 {
-                        return Err(e);
+                        return Err(error);
                     }
                     sleep(Duration::from_secs(1 << attempt)).await;
                 }
@@ -161,8 +254,7 @@ impl WebSeed {
         sleep(delay).await; // give actual peers first choice
         socket.write_all(&[0, 0, 0, 1, 1]).await?; // unchoke
 
-        let mut cached = None;
-        let mut piece = Vec::new();
+        let mut cached: Option<(usize, SharedPiece)> = None;
         let mut frame = vec![0; (bits.len() + 1).max(13)];
         loop {
             let n = socket.read_u32().await? as usize;
@@ -178,10 +270,10 @@ impl WebSeed {
             let field = |i: usize| u32::from_be_bytes(frame[i..i + 4].try_into().unwrap()) as usize;
             let (index, offset, len) = (field(1), field(5), field(9));
             ensure!(len <= 16384 && index < count, "Piece request out of bounds");
-            if cached != Some(index) {
-                piece = self.fetch(index).await?;
-                cached = Some(index);
-            }
+            cached.take_if(|(previous, _)| *previous != index);
+            let (_, slot) =
+                cached.get_or_insert_with(|| (index, self.state.lock().unwrap().slot(index)));
+            let piece = slot.get_or_try_init(|| self.fetch(index)).await?;
             let block = piece
                 .get(offset..offset + len)
                 .context("Block extends beyond the piece")?;

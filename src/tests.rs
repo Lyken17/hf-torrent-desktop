@@ -54,7 +54,7 @@ async fn opt_http() -> Result<()> {
 }
 
 use super::{
-    hub::Weight,
+    hub::{Site, Weight},
     metainfo::PIECE,
     swarm::{Network, Role, Stats, Swarm},
 };
@@ -164,7 +164,7 @@ async fn opt_peers() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "downloads another 250 MB via the Hugging Face WebSeed"]
+#[ignore = "downloads 250 MB through the Hugging Face and HF-Mirror WebSeeds"]
 async fn opt_webseed() -> Result<()> {
     let hub = Hub::new()?;
     let dir = tempfile::tempdir()?;
@@ -181,7 +181,14 @@ async fn opt_webseed() -> Result<()> {
     .await?;
     let stats = wait_download(&swarm, 600).await?;
     assert_eq!(stats.bt, 0);
+    println!(
+        "Hugging Face {}, HF-Mirror {}, BT {}",
+        stats.http - stats.hf_mirror,
+        stats.hf_mirror,
+        stats.bt
+    );
     assert_eq!(stats.http, model.total());
+    assert!(stats.hf_mirror > 0 && stats.hf_mirror < stats.http);
     assert_eq!(
         Torrent::verify(&model, dir.path(), |_| {}).await?.hash()?,
         torrent.hash()?
@@ -191,12 +198,21 @@ async fn opt_webseed() -> Result<()> {
 
 // Small deterministic range origin. A request touching just byte zero is deliberate.
 async fn origin(root: &Path, wrong_range: bool) -> Result<Hub> {
+    range_origin(root, wrong_range, None).await
+}
+
+async fn range_origin(
+    root: &Path,
+    wrong_range: bool,
+    mut first_request: Option<std::sync::Arc<tokio::sync::Barrier>>,
+) -> Result<Hub> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let hub = Hub::at(&format!("http://{}/", listener.local_addr()?))?;
     let base = root.to_owned();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
             let base = base.clone();
+            let gate = first_request.take();
             tokio::spawn(async move {
                 let mut buf = BufReader::new(socket);
                 let mut line = String::new();
@@ -229,6 +245,9 @@ async fn origin(root: &Path, wrong_range: bool) -> Result<Hub> {
                     }
                 }
                 let (start, end) = range.unwrap_or((0, size - 1));
+                if let Some(gate) = gate {
+                    gate.wait().await;
+                }
                 let first = if wrong_range { start + 1 } else { start };
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -249,29 +268,55 @@ async fn origin(root: &Path, wrong_range: bool) -> Result<Hub> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn webseed_crosses_files_and_handles_one_byte() -> Result<()> {
+async fn webseeds_share_pieces_across_files_and_handle_one_byte() -> Result<()> {
     let source = tempfile::tempdir()?;
     let (model, torrent) = fixture(source.path(), &[PIECE - 1, PIECE + 2]).await?;
+    // Neither site can send its first response until both have received a request.
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let primary = range_origin(source.path(), false, Some(gate.clone())).await?;
+    let mirror = range_origin(source.path(), false, Some(gate)).await?;
+    let hub = primary.with_mirror(&mirror);
+    let stats = download_with_webseeds(&hub, &model, &torrent).await?;
+    assert_eq!(stats.http, model.total());
+    assert!(stats.hf_mirror > 0 && stats.hf_mirror < stats.http);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn corrupt_mirror_piece_is_counted_and_retried_on_hugging_face() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let mirror = tempfile::tempdir()?;
+    let (model, torrent) = fixture(source.path(), &[2 * PIECE]).await?;
+    fs::create_dir(mirror.path().join("weights")).await?;
+    fs::write(mirror.path().join(&model.files[0].path), vec![0; 2 * PIECE]).await?;
+    let hub = origin(source.path(), false)
+        .await?
+        .with_mirror(&origin(mirror.path(), false).await?);
+    let stats = download_with_webseeds(&hub, &model, &torrent).await?;
+    assert_eq!(stats.hf_mirror, PIECE as u64);
+    assert_eq!(stats.http - stats.hf_mirror, model.total());
+    Ok(())
+}
+
+async fn download_with_webseeds(hub: &Hub, model: &Snapshot, torrent: &Torrent) -> Result<Stats> {
     let dir = tempfile::tempdir()?;
-    let hub = origin(source.path(), false).await?;
     let swarm = Swarm::open(
-        &hub,
-        &model,
-        &torrent,
-        &test_files(&model, dir.path(), false)?,
+        hub,
+        model,
+        torrent,
+        &test_files(model, dir.path(), false)?,
         Role::Hybrid,
         Network::default(),
     )
     .await?;
     let stats = wait_download(&swarm, 15).await?;
-    assert_eq!(stats.http, model.total());
     assert_eq!(stats.bt, 0);
     assert_eq!(stats.peers, 0);
     assert_eq!(
-        Torrent::verify(&model, dir.path(), |_| {}).await?.hash()?,
+        Torrent::verify(model, dir.path(), |_| {}).await?.hash()?,
         torrent.hash()?
     );
-    Ok(())
+    Ok(stats)
 }
 
 #[tokio::test]
@@ -287,9 +332,17 @@ async fn direct_resume_and_invalid_source() -> Result<()> {
     )
     .await?;
     let bad = origin(source.path(), true).await?;
-    assert!(bad.range(&model, &model.files[0], 0, 0).await.is_err());
+    assert!(
+        bad.range(Site::HuggingFace, &model, &model.files[0], 0..=0, |_| {})
+            .await
+            .is_err()
+    );
     let hub = origin(source.path(), false).await?;
-    assert_eq!(hub.range(&model, &model.files[0], 0, 0).await?, vec![1]);
+    assert_eq!(
+        hub.range(Site::HuggingFace, &model, &model.files[0], 0..=0, |_| {})
+            .await?,
+        vec![1]
+    );
     timeout(
         Duration::from_secs(3),
         hub.download(&model, dir.path(), |_, _| {}),
@@ -412,7 +465,10 @@ async fn paused_job_restores_then_webseed_fills_only_missing_pieces() -> Result<
     let (model, torrent) = fixture(source.path(), &[PIECE, PIECE + 1]).await?;
     let folder = tempfile::tempdir()?;
     let library = tempfile::tempdir()?;
-    let hub = origin(source.path(), false).await?;
+    // The primary returns an invalid Content-Range. Only the mirror can fill the gaps.
+    let hub = origin(source.path(), true)
+        .await?
+        .with_mirror(&origin(source.path(), false).await?);
     let job = test_job(model, folder.path(), Mode::Peers);
     let id = job.id.clone();
     let record = library.path().join(format!("{id}.json"));
@@ -432,6 +488,8 @@ async fn paused_job_restores_then_webseed_fills_only_missing_pieces() -> Result<
     let engine = Engine::new(library.path().into(), hub.clone())?;
     let status = until(&engine, "downloading").await?;
     assert_eq!(status["transferred"], PIECE);
+    assert_eq!(status["http"], 0);
+    assert_eq!(status["hf_mirror"], 0);
     engine.send(&json!({"kind":"pause","id":id}).to_string());
     until(&engine, "paused").await?;
     drop(engine);
@@ -440,6 +498,7 @@ async fn paused_job_restores_then_webseed_fills_only_missing_pieces() -> Result<
     engine.send(&json!({"kind":"use_webseed","id":id}).to_string());
     let status = until(&engine, "ready").await?;
     assert_eq!(status["http"], PIECE + 1);
+    assert_eq!(status["hf_mirror"], PIECE + 1);
     assert_eq!(status["hash"], hex::encode(torrent.hash()?));
     engine.send(&json!({"kind":"remove","id":id}).to_string());
     until(&engine, "removed").await?;

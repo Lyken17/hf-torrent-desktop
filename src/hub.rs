@@ -1,5 +1,5 @@
 //! Resolve a public model once. A job always refers to an immutable Hub commit.
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{collections::HashSet, ops::RangeInclusive, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Client, StatusCode, Url, header};
@@ -164,15 +164,45 @@ impl Snapshot {
     }
 }
 
+// Only these origins can supply WebSeed pieces. An imported url-list
+// never controls the URLs used by the HTTP client.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Site {
+    #[default]
+    HuggingFace,
+    HfMirror,
+}
+
+impl Site {
+    pub const ALL: [Self; 2] = [Self::HuggingFace, Self::HfMirror];
+
+    pub fn base(self) -> &'static str {
+        match self {
+            Self::HuggingFace => "https://huggingface.co/",
+            Self::HfMirror => "https://hf-mirror.com/",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::HuggingFace => Self::HfMirror,
+            Self::HfMirror => Self::HuggingFace,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Hub {
     client: Client,
     base: Url,
+    mirror: Option<Url>,
 }
 
 impl Hub {
     pub fn new() -> Result<Self> {
-        Self::at("https://huggingface.co/")
+        let mut hub = Self::at(Site::HuggingFace.base())?;
+        hub.mirror = Some(Url::parse(Site::HfMirror.base())?);
+        Ok(hub)
     }
 
     pub(crate) fn at(base: &str) -> Result<Self> {
@@ -184,7 +214,18 @@ impl Hub {
         Ok(Self {
             client,
             base: Url::parse(base)?,
+            mirror: None,
         })
+    }
+
+    pub fn has_mirror(&self) -> bool {
+        self.mirror.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn with_mirror(mut self, mirror: &Hub) -> Self {
+        self.mirror = Some(mirror.base.clone());
+        self
     }
 
     pub async fn inspect(&self, repo: &str, revision: &str) -> Result<Snapshot> {
@@ -251,10 +292,8 @@ impl Hub {
         Ok(snapshot)
     }
 
-    fn resolve(&self, snapshot: &Snapshot, file: &Weight) -> Result<Url> {
-        let mut url = self
-            .base
-            .join(&format!("{}/resolve/{}", snapshot.repo, snapshot.commit))?;
+    fn resolve(base: &Url, snapshot: &Snapshot, file: &Weight) -> Result<Url> {
+        let mut url = base.join(&format!("{}/resolve/{}", snapshot.repo, snapshot.commit))?;
         url.path_segments_mut()
             .unwrap()
             .extend(file.path.split('/'));
@@ -307,12 +346,21 @@ impl Hub {
 
     pub(crate) async fn range(
         &self,
+        site: Site,
         snapshot: &Snapshot,
         file: &Weight,
-        start: u64,
-        end: u64,
+        range: RangeInclusive<u64>,
+        mut received: impl FnMut(u64),
     ) -> Result<Vec<u8>> {
-        let url = self.resolve(snapshot, file)?;
+        let (start, end) = range.into_inner();
+        let base = match site {
+            Site::HuggingFace => &self.base,
+            Site::HfMirror => self
+                .mirror
+                .as_ref()
+                .context("HF-Mirror is not configured")?,
+        };
+        let url = Self::resolve(base, snapshot, file)?;
         let mut response = self.response(&url, file.size, start, end).await?;
         let len = (end - start + 1) as usize;
         let mut bytes = Vec::with_capacity(len);
@@ -321,6 +369,7 @@ impl Hub {
                 bytes.len() + chunk.len() <= len,
                 "The WebSeed returned more bytes than requested"
             );
+            received(chunk.len() as u64);
             bytes.extend_from_slice(&chunk);
         }
         ensure!(bytes.len() == len, "Incomplete WebSeed response");
@@ -352,7 +401,7 @@ impl Hub {
         path: &Path,
         mut progress: impl FnMut(u64, u64),
     ) -> Result<()> {
-        let url = self.resolve(snapshot, spec)?;
+        let url = Self::resolve(&self.base, snapshot, spec)?;
         let mut file = fs::OpenOptions::new()
             .create(true)
             .append(true)

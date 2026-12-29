@@ -33,7 +33,10 @@ async fn start(
     peer: Option<SocketAddr>,
 ) -> Result<Engine> {
     write_model(source, model).await?;
-    let engine = Engine::new(library.to_owned(), origin(source, false).await?)?;
+    let hub = origin(source, false)
+        .await?
+        .with_mirror(&origin(source, false).await?);
+    let engine = Engine::new(library.to_owned(), hub)?;
     engine.send(&json!({"kind":"lookup", "repo": model.repo, "revision":"main"}).to_string());
     let preview = timeout(Duration::from_secs(5), async {
         loop {
@@ -130,6 +133,7 @@ async fn hybrid_uses_https_when_no_torrent_matches_the_commit() -> Result<()> {
     let p = until(&engine, "ready").await?;
     assert_eq!(p["bt"], 0);
     assert_eq!(p["http"], model.total());
+    assert_eq!(p["hf_mirror"], 0);
     check_export(&engine, &expected, Mode::Hybrid).await
 }
 
@@ -329,14 +333,16 @@ async fn opt_multi_hybrid() -> Result<()> {
     .await?;
     let p = until(&engine, "ready").await?;
     println!(
-        "OPT PyTorch + Flax: total {}, BT {}, WebSeed {}, hash {}",
+        "OPT PyTorch + Flax: total {}, BT {}, HTTP {}, HF-Mirror {}, hash {}",
         model.total(),
         p["bt"],
         p["http"],
+        p["hf_mirror"],
         p["hash"]
     );
     assert!(p["bt"].as_u64().unwrap() > 0);
-    assert!(p["http"].as_u64().unwrap() > 0);
+    let mirror = p["hf_mirror"].as_u64().unwrap();
+    assert!(mirror > 0 && mirror < p["http"].as_u64().unwrap());
     assert_eq!(p["reused"], 0);
     check_export(&engine, &combined, Mode::Hybrid).await?;
     let target = repository(&root.path().canonicalize()?, &model, None)?;

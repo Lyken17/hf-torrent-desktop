@@ -94,6 +94,15 @@ struct DetailView: View {
                                     TrackerDetails(id: row.id).environmentObject(store)
                                 }
                         }
+                        if row.job.mode == "hybrid" || p.hfMirror > 0 {
+                            HStack(spacing: 8) {
+                                Label("HTTP sources", systemImage: "arrow.triangle.branch")
+                                Spacer()
+                                Text("Hugging Face  \(bytes(p.http - p.hfMirror))")
+                                Text("·")
+                                Text("HF-Mirror  \(bytes(p.hfMirror))")
+                            }.font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                        }
                     }.padding(20)
                 }
                 if let hash = p.hash, p.finished {
@@ -105,8 +114,9 @@ struct DetailView: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text((row.torrentFile as NSString).lastPathComponent)
                                         .lineLimit(1).truncationMode(.middle).fontWeight(.medium)
-                                    Text("BT v1  ·  4 MiB pieces  ·  \(store.state.trackerSummary)  ·  Hugging Face WebSeed")
+                                    Text("BT v1  ·  4 MiB pieces  ·  \(store.state.trackerSummary)  ·  2 WebSeeds")
                                         .font(.caption).foregroundStyle(.secondary)
+                                    .help("Hugging Face and HF-Mirror")
                                 }
                                 Spacer()
                                 Button("Export Torrent…") { store.export(row) }

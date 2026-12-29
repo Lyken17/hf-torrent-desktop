@@ -8,7 +8,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use tokio::{fs::File, io::AsyncReadExt};
 
-use crate::hub::{Hub, Snapshot, valid_hex, validate_path, validate_repo};
+use crate::hub::{Hub, Site, Snapshot, valid_hex, validate_path, validate_repo};
 use crate::storage::Files;
 
 pub const PIECE: usize = 4 * 1024 * 1024;
@@ -92,7 +92,10 @@ impl Torrent {
             announce: TRACKERS[0].to_owned(),
             announce_list: TRACKERS.iter().map(|&url| vec![url.to_owned()]).collect(),
             info,
-            webseeds: vec![format!("https://huggingface.co/{repo}/resolve/")],
+            webseeds: Site::ALL
+                .iter()
+                .map(|site| format!("{}{repo}/resolve/", site.base()))
+                .collect(),
         }
     }
 
@@ -107,16 +110,24 @@ impl Torrent {
     }
 
     pub fn repo(&self) -> Result<&str> {
-        let repo = self
-            .webseeds
-            .iter()
-            .find_map(|s| {
-                s.strip_prefix("https://huggingface.co/")?
-                    .strip_suffix("/resolve/")
-            })
-            .context("Open an HF Torrent file with a Hugging Face /resolve/ WebSeed URL")?;
-        validate_repo(repo)?;
-        Ok(repo)
+        let mut repo = None;
+        for url in &self.webseeds {
+            let Some(name) = Site::ALL
+                .iter()
+                .find_map(|site| url.strip_prefix(site.base())?.strip_suffix("/resolve/"))
+            else {
+                continue;
+            };
+            validate_repo(name)?;
+            ensure!(
+                repo.is_none_or(|prior| prior == name),
+                "WebSeeds reference different repositories"
+            );
+            repo = Some(name);
+        }
+        repo.context(
+            "Open an HF Torrent file with a Hugging Face or HF-Mirror /resolve/ WebSeed URL",
+        )
     }
 
     pub fn matches(&self, snapshot: &Snapshot) -> Result<()> {
@@ -249,5 +260,35 @@ impl Torrent {
                 pieces: hashes,
             },
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imports_normalize_trusted_webseeds_without_changing_the_swarm() -> Result<()> {
+        let sample = include_bytes!("../samples/opt-125m.torrent");
+        let mut torrent = Torrent::parse(sample)?;
+        let hash = torrent.hash()?;
+        let primary = "https://huggingface.co/facebook/opt-125m/resolve/";
+        let mirror = "https://hf-mirror.com/facebook/opt-125m/resolve/";
+        let untrusted = "https://hf-mirror.com.example.org/facebook/opt-125m/resolve/";
+        assert_eq!(torrent.webseeds, [primary, mirror]);
+        for urls in [vec![primary], vec![mirror], vec![untrusted, primary]] {
+            torrent.webseeds = urls.into_iter().map(String::from).collect();
+            let normalized = Torrent::parse(&torrent.encode()?)?;
+            assert_eq!(normalized.hash()?, hash);
+            assert_eq!(normalized.encode()?, sample);
+        }
+        torrent.webseeds = vec![untrusted.into()];
+        assert!(Torrent::parse(&torrent.encode()?).is_err());
+        torrent.webseeds = vec![
+            primary.into(),
+            "https://hf-mirror.com/test/other/resolve/".into(),
+        ];
+        assert!(Torrent::parse(&torrent.encode()?).is_err());
+        Ok(())
     }
 }
