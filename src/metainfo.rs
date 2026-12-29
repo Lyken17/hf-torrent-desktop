@@ -106,6 +106,14 @@ impl Torrent {
         Ok(Sha1::digest(to_bytes(&self.info)?).into())
     }
 
+    pub fn commit(&self) -> &str {
+        &self.info.name
+    }
+
+    pub fn files(&self) -> impl Iterator<Item = (String, u64)> + '_ {
+        self.info.files.iter().map(|f| (f.path.join("/"), f.length))
+    }
+
     pub fn repo(&self) -> Result<&str> {
         let mut repo = None;
         for url in &self.webseeds {

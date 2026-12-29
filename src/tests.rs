@@ -7,6 +7,7 @@ use std::path::Path;
 use tokio::fs;
 
 mod cache;
+mod foreground;
 mod multi;
 mod trackers;
 mod transfers;

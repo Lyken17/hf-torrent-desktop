@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
-cargo build --release --locked
+cargo build --release --locked --lib
 name="HF Torrent"
 app="dist/$name.app"
 extra=()
