@@ -21,7 +21,7 @@ The build script selects the SDK for the active Apple toolchain, links the Rust 
 2. Select **Hybrid**, check the destination folder, and click **Start Download**.
 3. After the app verifies the SHA-256 digest, click **Export Torrent…** or use the share button. Other users can import that file to join the same swarm. Keep the files and folder structure in place while seeding.
 
-The sample torrent contains only metadata. It describes the [OPT-125M PyTorch weights](https://huggingface.co/facebook/opt-125m/blob/27dcfa74d334bc871f3234de431e71c6eeba5dd6/pytorch_model.bin), a 250,540,281-byte file split into 60 pieces.
+The bundled torrents contain only metadata. The single-file example describes the [OPT-125M PyTorch weights](https://huggingface.co/facebook/opt-125m/blob/27dcfa74d334bc871f3234de431e71c6eeba5dd6/pytorch_model.bin), a 250,540,281-byte file split into 60 pieces.
 
 | Check | Expected value |
 | --- | --- |
@@ -29,21 +29,62 @@ The sample torrent contains only metadata. It describes the [OPT-125M PyTorch we
 | SHA-256 | `2d74da6615135c58cf3cf9ad4cb11e7c613ff9e55fe658a47ab83b6c8d1174a9` |
 | BitTorrent info hash | `2ae3c812091737d99c461f9604ddf21200f62800` |
 
+To test a multi-file transfer, select both `pytorch_model.bin` and `flax_model.msgpack` in **New Download**. The app includes a [two-file torrent](samples/opt-125m-pytorch-flax.torrent) for this commit. Its info hash is `9f2cd52b44f9fb78fdb8413c9d40bb63aa0c3b1a`. This selection uses a different swarm from the PyTorch-only sample.
+
 ## Download other models
 
 Enter a **Model ID** and a **Revision** (branch, tag, or full commit ID), then click **Load Files**. You can filter files by name and select multiple files, such as all the safetensors shards for a model.
 
 HF Torrent lists public weight files with LFS SHA-256 digests from the Hub API. It downloads only the weights you select. To run the model locally, obtain any required configuration files, tokenizer, or vocabulary separately.
 
+**New Download** offers the same three modes for one file or several. Adding or removing files keeps your selected mode.
+
 | Download mode | How it works |
 | --- | --- |
-| HTTP(S) | Download directly from Hugging Face. Interrupted transfers resume from the size of the partial file. Use this mode to create the first torrent for a set of weights. |
-| Hybrid | Connect to BitTorrent peers first, then use the Hugging Face WebSeed alongside them to fill in missing pieces. |
-| BitTorrent Only | Download weights exclusively from peers. If no peers are available, choose **Enable WebSeed** in the transfer menu to switch to Hybrid. |
+| Hybrid | Connect to BitTorrent peers first, then use the Hugging Face WebSeed to fill in missing pieces. Download files without a matching torrent over HTTPS. |
+| HTTPS | Download directly from Hugging Face. Interrupted transfers resume from the size of the partial file. Use this mode to create the first torrent for a set of weights. |
+| BitTorrent Only | Reuse verified local files and download missing weights exclusively from peers. Each missing file needs a matching torrent. If no peers are available, the transfer waits. |
 
-Each torrent identifies an exact set of files at a specific commit. The app bundles the OPT-125M example. For any other file set, import a matching HF Torrent file to enable BitTorrent modes. The app has no public torrent index. Even in BitTorrent Only mode, it retrieves a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
+Both **Hybrid** and **BitTorrent Only** look for an exact torrent first, then for torrents covering separate subsets of the selection. HF Torrent checks bundled samples, exports in the repository cache, and previously managed transfers and imports. Each torrent must match the repository, commit, paths, and file sizes. The app uses one swarm at a time and combines traffic and progress in one transfer.
+
+There is no public torrent index. If **BitTorrent Only** reports a file without a matching torrent, import a matching HF Torrent file and retry. To allow HTTPS downloads, choose **Enable WebSeed** in the transfer menu to switch to Hybrid. All modes retrieve a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
+
+After verification the app creates one torrent for the full selection. Its piece hashes follow the combined file order, including pieces that span file boundaries. Seeding uses this combined torrent.
 
 HF Torrent supports the BitTorrent v1 multi-file format it generates, with 4 MiB pieces and a Hugging Face WebSeed. It uses TCP over IPv4 for peer connections. Arbitrary third-party torrents, magnet links, browser WebRTC peers, private models, and gated models are unsupported.
+
+## Add files to an existing transfer
+
+The sidebar and transfer details show the full model ID above the branch or tag, the first six characters of the commit, and the weight file count. **Pinned** appears when no branch or tag is known.
+
+HF Torrent keeps one transfer per model and full commit ID. A branch, tag, or pinned revision that resolves to the same commit uses the same transfer and download folder. If `main` moves to a different commit, click **Load Files** again to start a separate transfer for that revision.
+
+For example, download `pytorch_model.bin` from `facebook/opt-125m`. Open **New Download**, select just `flax_model.msgpack`, and click **Add to Transfer**. The original row now includes both files. Leaving a file unchecked keeps it in the existing transfer. Selecting only files marked **In Transfer** opens the current transfer without restarting a running download or seeder. Paused and failed transfers can be resumed or retried.
+
+Adding files applies the displayed settings to the combined selection. The app rechecks local data, keeps the transfer's traffic counters and seeding timer, and creates a new torrent after verification. Seeding then uses the combined swarm. Previously exported torrents keep their original file lists and info hashes.
+
+On launch, the app combines older duplicate records in the most recent transfer folder. It keeps previous files in place, verifies them before reuse, and archives superseded job records with the `.merged` extension. Files on the same volume can be hard-linked. Files on another volume are copied locally and verified.
+
+## Reuse weights across transfers and commits
+
+Each download folder is a separate cache. Within it, HF Torrent stores each verified SHA-256 digest once per repository. Selecting PyTorch first and then PyTorch plus Flax downloads only the missing Flax weights. A new commit can reuse unchanged weights, even if a file was renamed. Changing the contents of a file creates a new blob and preserves older snapshots.
+
+The default cache is `~/Downloads/HF Torrent/`. The app uses the Hugging Face Hub layout inside the folder you choose. It leaves `~/.cache/huggingface/hub/` alone by default.
+
+```text
+models--facebook--opt-125m/
+  blobs/<sha256>
+  refs/main
+  snapshots/<full-commit>/pytorch_model.bin -> ../../blobs/<sha256>
+  snapshots/<full-commit>/flax_model.msgpack -> ../../blobs/<sha256>
+  torrents/<transfer>.torrent
+```
+
+**Show in Finder** opens the commit snapshot when the transfer finishes. Files in a snapshot are relative symbolic links. Keep the repository tree together and treat the weights as read-only. Editing a linked file changes the shared contents. The **On Disk** hint uses file size. The transfer checks the SHA-256 digest before reuse and reports verified local bytes separately from network traffic.
+
+- Concurrent requests for the same digest wait for the active download. Pausing that transfer releases the file for another request. Transfers for different commits can seed at the same time.
+- The HTTP client resumes `blobs/<sha256>.incomplete` by byte offset. BitTorrent can start with an HTTP partial and rechecks pieces in `.partial/`. HTTP never resumes by the length of a preallocated BitTorrent file. WebSeed reads cached parts of a mixed piece locally. A BitTorrent peer can send a whole 4 MiB piece that spans a file boundary. The app counts the received bytes and keeps the cached file read-only.
+- New transfers also check older `<repo>-<commit prefix>-<transfer suffix>/weights/` folders in the selected destination. A verified file is hard-linked into the cache, so the existing path and current seeds keep working. For HTTP, an older partial from the same commit prefix can supply a starting point. The app copies the prefix before resuming and checks the completed file against the Hub digest. If the digest is wrong, it retries from the beginning.
 
 ## Settings
 
@@ -79,14 +120,14 @@ To connect directly, copy the TCP listening port from the seeding Mac and enter 
 ## Seeding and storage
 
 - **Seed after verification** is on by default. Turn it off before downloading, or stop and restart seeding from the transfer view. Closing the main window keeps the app running in the menu bar. Quitting the app or putting the Mac to sleep stops transfers. On relaunch, active transfers resume and paused transfers stay paused.
-- Other peers and trackers may see your IP address and the torrent's info hash. Only share weights you have permission to redistribute. For a direct Hub download without seeding, select **HTTP(S)** and turn off **Seed after verification**.
-- Downloads go to `~/Downloads/HF Torrent/` by default. Each transfer has its own folder with verified files in `weights/` and a shareable `.torrent` file. Unverified data stays in `.partial/`. Removing a transfer stops it and removes its record while keeping the files on disk.
+- Other peers and trackers may see your IP address and the torrent's info hash. Only share weights you have permission to redistribute. For a direct Hub download without seeding, select **HTTPS** and turn off **Seed after verification**.
+- Each transfer has its own shareable `.torrent` file and seeding timer. Removing a transfer stops it and removes its record while keeping the files and torrent on disk. Older `weights/` folders stay on disk when files are added to the shared cache.
 - Transfer records, cached torrents, and `settings.json` live in `~/Library/Application Support/HF Torrent/Jobs/`. Each transfer's `.time` file records elapsed seeding time and whether the limit was reached. The app saves the timer every 15 seconds and on pause, stop, or normal exit. A forced quit or power loss may discard the latest interval.
 - Traffic counters reset when the app restarts. Hybrid downloads can request duplicate pieces, so transferred bytes may differ from the size of verified files.
 
 ## Tests
 
-The standard Rust tests use local HTTP servers and isolated BitTorrent sessions. They cover resume, piece boundaries, corrupt data, path validation, restart recovery, mixed sources, continuous seeding, time limits, and global tracker updates. The discovery test simulates 91 loopback trackers. Only the last tracker returns the seeder. The test checks announces from both sides and verifies the transfer with DHT, local discovery, manual peer addresses, and WebSeed disabled.
+The standard Rust tests use local HTTP servers and isolated BitTorrent sessions. They cover transfer merging, commit changes, shared snapshots, concurrent requests, legacy folders, resume, piece boundaries, corrupt data, path validation, restart recovery, mixed sources, continuous seeding, time limits, and global tracker updates. The discovery test simulates 91 loopback trackers. Only the last tracker returns the seeder. The test checks announces from both sides and verifies the transfer with DHT, local discovery, manual peer addresses, and WebSeed disabled.
 
 ```sh
 source scripts/env.sh
@@ -95,10 +136,12 @@ cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked
 ```
 
-The following integration tests use the network. Run `opt_http` first to download about 250 MB from Hugging Face into `target/opt-125m/`. Subsequent runs reuse and verify the file. The WebSeed test downloads another complete copy, and the hybrid test fetches some pieces from the Hub. The HTTPS tracker-list test reads the upstream list. BitTorrent peers stay on loopback throughout the tests.
+The following integration tests use the network. Run `opt_http` first to download about 250 MB from Hugging Face into `target/opt-125m/`. Subsequent runs reuse and verify the file. The `opt_reuse` test adds about 250 MB of Flax weights to `target/opt-125m/cache/` on the first run. Run `opt_multi_hybrid` after `opt_reuse` to test the combined selection using a local seeder and a local HTTP WebSeed with real weights. The WebSeed test downloads another complete copy, and the hybrid test fetches some pieces from the Hub. The HTTPS tracker-list test reads the upstream list. BitTorrent peers stay on loopback throughout the tests.
 
 ```sh
 cargo test --release --locked opt_http -- --ignored --nocapture
+cargo test --release --locked opt_reuse -- --ignored --nocapture
+cargo test --release --locked opt_multi_hybrid -- --ignored --nocapture
 cargo test --release --locked opt_resume_and_create -- --ignored --nocapture
 cargo test --release --locked opt_peers -- --ignored --nocapture
 cargo test --release --locked opt_tracker_discovery -- --ignored --nocapture
@@ -108,7 +151,7 @@ cargo test --release --locked opt_hybrid -- --ignored --nocapture
 ./scripts/smoke.sh
 ```
 
-The optional interoperability test requires Python 3.11 or newer and the libtorrent 2.x Python bindings. It closes the native window, downloads from the app with an independent client, and verifies the file's SHA-256 digest. WebSeed and public discovery are disabled.
+The optional interoperability test requires Python 3.11 or newer and the libtorrent 2.x Python bindings. It closes the native window, downloads from the app with an independent client, and verifies each file's SHA-256 digest. With both OPT-125M fixtures available, it checks the combined PyTorch and Flax transfer. WebSeed and public discovery are disabled.
 
 ```sh
 python3 -m pip install --target target/interop --only-binary=:all: libtorrent
@@ -118,7 +161,8 @@ PYTHON="$(command -v python3)" PYTHONPATH="$PWD/target/interop" ./scripts/smoke.
 ## Implementation
 
 - The [Hub client](src/hub.rs) pins revisions to commits, checks HTTP byte ranges and response lengths, and rejects incomplete responses.
+- The [repository cache](src/cache.rs) coordinates per-digest locks and publishes snapshot links. The [torrent storage backend](src/storage.rs) gives each swarm read-only access to verified blobs and write access only to missing files.
 - The [torrent generator](src/metainfo.rs) follows the commit directory layout used by [hf-torrent](https://github.com/Lyken17/hf-torrent). It streams files in sorted path order to compute per-file SHA-256 digests and BitTorrent piece hashes across file boundaries. Torrents store permanent Hub URLs and omit temporary signed CDN links.
 - [BitTorrent sessions](src/swarm.rs) use [librqbit](https://github.com/ikatson/rqbit). The [WebSeed adapter](src/webseed.rs) maps pieces to HTTP ranges following [BEP 19](https://www.bittorrent.org/beps/bep_0019.html). A loopback connection feeds these pieces into the same scheduler, verification, and disk writes as peer downloads.
 - The [tracker module](vendor/tracker-comms/README.md) extends librqbit-tracker-comms 9.1.0 to report actual announce results for each transfer. Editing the list preserves existing peer connections and the announce schedules of unchanged trackers.
-- The [transfer worker](src/job.rs) publishes the torrent and enables uploads only after all files pass Hub SHA-256 verification. The [transfer manager](src/engine.rs) processes commands serially and handles pause, removal, and restart recovery.
+- The [transfer worker](src/job.rs) publishes the torrent and enables uploads only after all files pass Hub SHA-256 verification. The [transfer manager](src/engine.rs) serializes commands and handles pause, removal, and restart recovery. It [merges selections](src/engine/transfers.rs) by repository and resolved commit.

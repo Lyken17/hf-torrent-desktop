@@ -6,7 +6,15 @@ use anyhow::Result;
 use std::path::Path;
 use tokio::fs;
 
+mod cache;
+mod multi;
 mod trackers;
+mod transfers;
+
+fn test_files(snapshot: &Snapshot, dir: &Path, read_only: bool) -> Result<crate::storage::Files> {
+    crate::job::prepare_files(dir, snapshot, read_only)?;
+    Ok(crate::storage::Files::in_dir(snapshot, dir, read_only))
+}
 
 const OPT_SHA: &str = "2d74da6615135c58cf3cf9ad4cb11e7c613ff9e55fe658a47ab83b6c8d1174a9";
 const OPT_COMMIT: &str = "27dcfa74d334bc871f3234de431e71c6eeba5dd6";
@@ -52,7 +60,7 @@ use super::{
 };
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     time::{Duration, Instant, sleep, timeout},
 };
@@ -97,7 +105,15 @@ async fn wait_download(swarm: &Swarm, seconds: u64) -> Result<Stats> {
 }
 
 async fn transfer_twice(hub: &Hub, model: &Snapshot, torrent: &Torrent, dir: &Path) -> Result<()> {
-    let seeder = Swarm::open(hub, model, torrent, dir, Role::Seed, Network::default()).await?;
+    let seeder = Swarm::open(
+        hub,
+        model,
+        torrent,
+        &test_files(model, dir, true)?,
+        Role::Seed,
+        Network::default(),
+    )
+    .await?;
     assert_eq!(seeder.tracker_count(), 91);
     println!("seed {:?}", seeder.address());
     for n in 1..=2 {
@@ -106,7 +122,7 @@ async fn transfer_twice(hub: &Hub, model: &Snapshot, torrent: &Torrent, dir: &Pa
             hub,
             model,
             torrent,
-            dest.path(),
+            &test_files(model, dest.path(), false)?,
             Role::Peers,
             Network {
                 peer: Some(seeder.address()),
@@ -158,7 +174,7 @@ async fn opt_webseed() -> Result<()> {
         &hub,
         &model,
         &torrent,
-        dir.path(),
+        &test_files(&model, dir.path(), false)?,
         Role::Hybrid,
         Network::default(),
     )
@@ -185,8 +201,15 @@ async fn origin(root: &Path, wrong_range: bool) -> Result<Hub> {
                 let mut buf = BufReader::new(socket);
                 let mut line = String::new();
                 buf.read_line(&mut line).await.unwrap();
-                let name = line.split(' ').nth(1).unwrap().rsplit('/').next().unwrap();
-                let bytes = fs::read(base.join("weights").join(name)).await.unwrap();
+                let target = line.split(' ').nth(1).unwrap();
+                let path = if target.starts_with("/api/models/") {
+                    base.join("model.json")
+                } else {
+                    base.join("weights")
+                        .join(target.rsplit('/').next().unwrap())
+                };
+                let mut file = fs::File::open(path).await.unwrap();
+                let size = file.metadata().await.unwrap().len() as usize;
                 let mut range = None;
                 loop {
                     line.clear();
@@ -205,16 +228,20 @@ async fn origin(root: &Path, wrong_range: bool) -> Result<Hub> {
                         ));
                     }
                 }
-                let (start, end) = range.unwrap_or((0, bytes.len() - 1));
+                let (start, end) = range.unwrap_or((0, size - 1));
                 let first = if wrong_range { start + 1 } else { start };
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {first}-{end}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    bytes.len(),
+                    size,
                     end - start + 1
                 );
                 let mut socket = buf.into_inner();
                 socket.write_all(header.as_bytes()).await.unwrap();
-                let _ = socket.write_all(&bytes[start..=end]).await;
+                file.seek(std::io::SeekFrom::Start(start as u64))
+                    .await
+                    .unwrap();
+                let _ =
+                    tokio::io::copy(&mut file.take((end - start + 1) as u64), &mut socket).await;
             });
         }
     });
@@ -231,7 +258,7 @@ async fn webseed_crosses_files_and_handles_one_byte() -> Result<()> {
         &hub,
         &model,
         &torrent,
-        dir.path(),
+        &test_files(&model, dir.path(), false)?,
         Role::Hybrid,
         Network::default(),
     )
@@ -280,14 +307,22 @@ async fn direct_resume_and_invalid_source() -> Result<()> {
 }
 
 async fn hybrid(hub: Hub, dir: &Path, model: Snapshot, torrent: Torrent) -> Result<()> {
-    let sender = Swarm::open(&hub, &model, &torrent, dir, Role::Seed, Network::default()).await?;
+    let sender = Swarm::open(
+        &hub,
+        &model,
+        &torrent,
+        &test_files(&model, dir, true)?,
+        Role::Seed,
+        Network::default(),
+    )
+    .await?;
     sender.throttle_upload(4 * 1024 * 1024);
     let output = tempfile::tempdir()?;
     let receiver = Swarm::open(
         &hub,
         &model,
         &torrent,
-        output.path(),
+        &test_files(&model, output.path(), false)?,
         Role::Hybrid,
         Network {
             peer: Some(sender.address()),
@@ -335,6 +370,11 @@ use serde_json::{Value, json};
 
 fn test_job(snapshot: Snapshot, dir: &Path, mode: Mode) -> Job {
     Job {
+        revision: None,
+        shared: false,
+        auto_sources: false,
+        generation: 0,
+        previous_dirs: vec![],
         id: crate::engine::next_id(),
         snapshot,
         dir: dir.to_owned(),
@@ -352,7 +392,7 @@ async fn until(engine: &Engine, phase: &str) -> Result<Value> {
         let view: Value = serde_json::from_str(&engine.poll())?;
         let status = &view["rows"][0]["progress"];
         anyhow::ensure!(
-            view["error"].is_null() && status["phase"] != "failed",
+            view["error"].is_null() && (phase == "failed" || status["phase"] != "failed"),
             "{view}"
         );
         if status["phase"] == phase || (phase == "removed" && view["rows"] == json!([])) {

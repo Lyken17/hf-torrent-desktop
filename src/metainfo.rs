@@ -1,5 +1,5 @@
 //! Canonical v1 multi-file torrents. BEP 19 appends <name>/<path> to the base URL.
-use std::{path::Path, sync::LazyLock};
+use std::sync::LazyLock;
 
 use anyhow::{Context, Result, ensure};
 use bendy::serde::{from_bytes, to_bytes};
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::{fs::File, io::AsyncReadExt};
 
 use crate::hub::{Hub, Snapshot, valid_hex, validate_path, validate_repo};
+use crate::storage::Files;
 
 pub const PIECE: usize = 4 * 1024 * 1024;
 pub const MAX_META: usize = 16 * 1024 * 1024;
@@ -65,6 +66,13 @@ fn entries(snapshot: &Snapshot) -> Vec<Entry> {
 }
 
 impl Torrent {
+    pub fn bundled() -> Result<[Self; 2]> {
+        Ok([
+            Self::parse(include_bytes!("../samples/opt-125m.torrent"))?,
+            Self::parse(include_bytes!("../samples/opt-125m-pytorch-flax.torrent"))?,
+        ])
+    }
+
     pub fn replace_trackers(&mut self, urls: Vec<String>) {
         self.announce = urls.first().cloned().unwrap_or_default();
         self.announce_list = urls.into_iter().map(|url| vec![url]).collect();
@@ -113,7 +121,7 @@ impl Torrent {
 
     pub fn matches(&self, snapshot: &Snapshot) -> Result<()> {
         ensure!(
-            self.repo()? == snapshot.repo && self.info.name == snapshot.commit,
+            self.repo()?.eq_ignore_ascii_case(&snapshot.repo) && self.info.name == snapshot.commit,
             "The torrent does not match this model revision"
         );
         ensure!(
@@ -159,6 +167,14 @@ impl Torrent {
 
     pub async fn inspect(&self, hub: &Hub) -> Result<Snapshot> {
         let full = hub.inspect(self.repo()?, &self.info.name).await?;
+        self.selection(&full)
+    }
+
+    pub fn selection(&self, full: &Snapshot) -> Result<Snapshot> {
+        ensure!(
+            self.repo()?.eq_ignore_ascii_case(&full.repo) && self.info.name == full.commit,
+            "The torrent does not match this model revision"
+        );
         let names: Vec<_> = self.info.files.iter().map(|f| f.path.join("/")).collect();
         let selected = full.select(&names)?;
         self.matches(&selected)?;
@@ -166,15 +182,32 @@ impl Torrent {
     }
 
     // Stream the file set once. SHA-256 resets per file, SHA-1 only at piece boundaries.
-    pub async fn verify(snapshot: &Snapshot, dir: &Path, progress: impl Fn(u64)) -> Result<Self> {
+    #[cfg(test)]
+    pub async fn verify(
+        snapshot: &Snapshot,
+        dir: &std::path::Path,
+        progress: impl Fn(u64),
+    ) -> Result<Self> {
+        Self::verify_files(snapshot, &Files::in_dir(snapshot, dir, true), progress).await
+    }
+
+    pub async fn verify_files(
+        snapshot: &Snapshot,
+        files: &Files,
+        progress: impl Fn(u64),
+    ) -> Result<Self> {
         snapshot.validate()?;
+        ensure!(
+            files.entries.len() == snapshot.files.len(),
+            "Missing weight files"
+        );
         let mut piece = Sha1::new();
         let mut filled = 0;
         let mut hashes = Vec::new();
         let mut done = 0;
         let mut buf = vec![0; 512 * 1024];
-        for spec in &snapshot.files {
-            let mut file = File::open(dir.join(&spec.path))
+        for (spec, entry) in snapshot.files.iter().zip(&files.entries) {
+            let mut file = File::open(&entry.path)
                 .await
                 .with_context(|| format!("Could not read {}", spec.path))?;
             ensure!(

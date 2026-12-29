@@ -3,7 +3,6 @@ use std::{
     collections::HashMap,
     fs,
     io::Write,
-    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -23,6 +22,8 @@ use crate::{
     settings::{ImportPreview, SETTINGS_FILE, Settings},
 };
 
+mod transfers;
+
 pub fn next_id() -> String {
     format!(
         "{:032x}",
@@ -34,7 +35,7 @@ pub fn next_id() -> String {
 }
 
 pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", next_id()));
+    let tmp = path.with_file_name(format!(".{}.tmp", next_id()));
     let mut file = fs::File::create_new(&tmp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
@@ -44,7 +45,7 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Command {
+enum Command {
     ReadTrackers {
         id: String,
         url: Option<String>,
@@ -61,15 +62,7 @@ pub enum Command {
     Import {
         path: PathBuf,
     },
-    Start {
-        preview: String,
-        paths: Vec<String>,
-        folder: PathBuf,
-        mode: Mode,
-        seed: bool,
-        public: bool,
-        peer: Option<String>,
-    },
+    Start(transfers::Start),
     Pause {
         id: String,
     },
@@ -93,27 +86,33 @@ struct Preview {
     id: String,
     snapshot: Snapshot,
     locked: bool,
-    torrent_files: Vec<String>,
+    torrent_files: Vec<Vec<String>>,
     #[serde(skip)]
-    source: Option<Torrent>,
+    sources: Vec<Torrent>,
+    #[serde(skip)]
+    revision: Option<String>,
 }
 
 impl Preview {
     async fn lookup(hub: &Hub, repo: &str, revision: &str) -> Result<Self> {
         let snapshot = hub.inspect(repo, revision).await?;
-        // Include a tiny, reproducible .torrent so OPT-125M can join its swarm
-        // even on the very first launch. No model bytes are part of the app.
-        let sample = Torrent::parse(include_bytes!("../samples/opt-125m.torrent"))?;
-        let torrent_files = vec!["pytorch_model.bin".to_string()];
-        let available = snapshot
-            .select(&torrent_files)
-            .is_ok_and(|s| sample.matches(&s).is_ok());
+        // The first matching preset is the default selection. All matching
+        // presets remain available as the user adds or removes files.
+        let mut torrent_files = Vec::new();
+        let mut sources = Vec::new();
+        for torrent in Torrent::bundled()? {
+            if let Ok(part) = torrent.selection(&snapshot) {
+                torrent_files.push(part.files.into_iter().map(|f| f.path).collect());
+                sources.push(torrent);
+            }
+        }
         Ok(Self {
             id: next_id(),
             snapshot,
             locked: false,
-            torrent_files: if available { torrent_files } else { vec![] },
-            source: available.then_some(sample),
+            revision: Some(revision.to_owned()),
+            torrent_files,
+            sources,
         })
     }
 
@@ -125,8 +124,9 @@ impl Preview {
             id: next_id(),
             snapshot,
             locked: true,
-            torrent_files: paths,
-            source: Some(torrent),
+            revision: None,
+            torrent_files: vec![paths],
+            sources: vec![torrent],
         })
     }
 }
@@ -135,6 +135,7 @@ impl Preview {
 struct Row {
     job: Job,
     torrent_file: PathBuf,
+    weights_dir: PathBuf,
     progress: Meter,
 }
 
@@ -267,6 +268,16 @@ struct Actor {
     tracker_import: Option<JoinHandle<()>>,
 }
 
+pub(crate) fn read_job(path: &Path) -> Result<Job> {
+    let job: Job = serde_json::from_slice(&fs::read(path)?)?;
+    ensure!(
+        crate::hub::valid_hex(&job.id, 32) && path.file_stem() == Some(job.id.as_ref()),
+        "Invalid transfer ID"
+    );
+    job.snapshot.validate()?;
+    Ok(job)
+}
+
 impl Actor {
     fn save(&self, job: &Job) -> Result<()> {
         save_atomic(
@@ -282,17 +293,20 @@ impl Actor {
             if path.ends_with(SETTINGS_FILE) || !path.extension().is_some_and(|ext| ext == "json") {
                 continue;
             }
-            let read = || -> Result<Job> {
-                let job: Job = serde_json::from_slice(&fs::read(&path)?)?;
-                ensure!(
-                    crate::hub::valid_hex(&job.id, 32) && path.file_stem() == Some(job.id.as_ref()),
-                    "Invalid transfer ID"
-                );
-                job.snapshot.validate()?;
-                Ok(job)
-            };
-            match read() {
-                Ok(job) => jobs.push(job),
+            match read_job(&path) {
+                Ok(mut job) => {
+                    if job.shared
+                        && job.revision.is_none()
+                        && let Some(name) =
+                            crate::cache::cached_revision(&job.dir, &job.snapshot.commit)
+                    {
+                        job.revision = Some(name);
+                        // Cache the historical label before the branch moves.
+                        // A read-only library should still display the transfer.
+                        let _ = self.save(&job);
+                    }
+                    jobs.push(job);
+                }
                 Err(e) => {
                     self.state.lock().unwrap().error =
                         Some(format!("Could not restore {} ({e:#})", path.display()))
@@ -301,7 +315,7 @@ impl Actor {
         }
         jobs.sort_by(|a, b| a.id.cmp(&b.id));
         let settings = self.preferences.borrow().clone();
-        for job in jobs {
+        for job in self.merge_saved(jobs) {
             // Paused jobs never enter the transfer loop. Repair older cached copies here too.
             if let Err(e) = job.sync_trackers(&self.library, None, &settings).await {
                 self.state.lock().unwrap().error = Some(format!(
@@ -320,19 +334,24 @@ impl Actor {
         let mut state = self.state.lock().unwrap();
         let row = Row {
             torrent_file: job.torrent_file(),
+            weights_dir: job.weights_dir(),
             job: job.clone(),
             progress: progress.clone(),
         };
         if let Some(old) = state.rows.iter_mut().find(|r| r.job.id == job.id) {
             let prior = old.progress.lock().unwrap();
-            stopped_seeding = !job.seed && matches!(prior.phase, Phase::Seeding);
+            let unchanged = old.job.snapshot == job.snapshot;
+            stopped_seeding = unchanged && !job.seed && matches!(prior.phase, Phase::Seeding);
             let mut p = progress.lock().unwrap();
             p.transferred = prior.transferred;
+            if unchanged {
+                p.reused = prior.reused;
+                p.hash.clone_from(&prior.hash);
+            }
             p.http = prior.http;
             p.bt = prior.bt;
             p.uploaded = prior.uploaded;
             p.seed_time = prior.seed_time;
-            p.hash.clone_from(&prior.hash);
             drop(prior);
             drop(p);
             *old = row;
@@ -478,71 +497,8 @@ impl Actor {
                     }
                 }));
             }
-            Command::Start {
-                preview,
-                paths,
-                folder,
-                mode,
-                seed,
-                public,
-                peer,
-            } => {
-                let selected = self
-                    .state
-                    .lock()
-                    .unwrap()
-                    .preview
-                    .clone()
-                    .filter(|p| p.id == preview)
-                    .context("The model revision changed. Load the files again.")?;
-                let snapshot = selected.snapshot.select(&paths)?;
-                let peer = peer
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| s.trim().parse::<SocketAddr>())
-                    .transpose()
-                    .context("Enter an IPv4 address and port, such as 192.168.1.2:6881")?;
-                if let Some(addr) = peer {
-                    ensure!(
-                        addr.is_ipv4() && addr.port() > 0,
-                        "Enter a valid IPv4 address and a nonzero port"
-                    )
-                }
-                let source = if mode != Mode::Http {
-                    let mut t = selected
-                        .source
-                        .context("Import a torrent for the selected weights first")?;
-                    t.matches(&snapshot)?;
-                    t.replace_trackers(self.preferences.borrow().trackers.clone());
-                    Some(t.encode()?)
-                } else {
-                    None
-                };
-                ensure!(folder.is_absolute(), "Choose an absolute download path");
-                fs::create_dir_all(&folder)?;
-                let id = next_id();
-                let label = format!(
-                    "{}-{}-{}",
-                    snapshot.repo.replace('/', "--"),
-                    &snapshot.commit[..8],
-                    &id[24..]
-                );
-                let dir = folder.canonicalize()?.join(label);
-                fs::create_dir(&dir).context("Could not create the download folder")?;
-                let job = Job {
-                    id: id.clone(),
-                    snapshot,
-                    dir,
-                    mode,
-                    seed,
-                    paused: false,
-                    public,
-                    peer,
-                };
-                if let Some(bytes) = source {
-                    save_atomic(&job.source_file(&self.library), &bytes)?;
-                }
-                self.save(&job)?;
-                self.activate(job);
+            Command::Start(request) => {
+                let id = self.start(request).await?;
                 self.state.lock().unwrap().added = Some(id);
             }
             cmd => {
@@ -569,7 +525,7 @@ impl Actor {
                     Command::Remove { .. } => {
                         self.stop(&id).await;
                         fs::remove_file(self.library.join(format!("{id}.json")))?;
-                        let _ = fs::remove_file(job.source_file(&self.library));
+                        self.remove_sources(&job);
                         let _ = fs::remove_file(job.time_file(&self.library));
                         self.state.lock().unwrap().rows.retain(|r| r.job.id != id);
                         return Ok(());

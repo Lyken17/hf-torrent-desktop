@@ -4,6 +4,19 @@ struct NewDownload: View {
     @EnvironmentObject var store: Store
     @State private var showNetwork = false
     @State private var filter = ""
+    @State private var local = Set<Weight>()
+
+    private var startAction: (title: String, icon: String) {
+        guard let row = store.state.matchingTransfer else { return ("Start Download", "arrow.down.circle.fill") }
+        if !store.paths.isSubset(of: Set(row.job.snapshot.files.map(\.path))) {
+            return ("Add to Transfer", "plus.circle.fill")
+        }
+        switch row.progress.phase {
+        case "paused": return ("Resume Transfer", "play.circle.fill")
+        case "failed": return ("Retry Transfer", "arrow.clockwise.circle.fill")
+        default: return ("Show Transfer", "arrow.right.circle.fill")
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,27 +69,38 @@ struct NewDownload: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(store.paths.count == 1 ? "1 file selected" : "\(store.paths.count) files selected")
                         .foregroundStyle(.secondary).font(.callout)
-                    Text(bytes(store.chosen.reduce(0) { $0 + $1.size })).font(.title3.weight(.semibold)).monospacedDigit()
+                    HStack(spacing: 8) {
+                        Text(bytes(store.chosen.reduce(0) { $0 + $1.size })).font(.title3.weight(.semibold))
+                        let available = store.chosen.filter(local.contains).reduce(Int64(0)) { $0 + $1.size }
+                        if available > 0 {
+                            Text("·  \(bytes(available)) on disk").foregroundStyle(.secondary)
+                        }
+                    }.monospacedDigit()
                 }
                 Spacer()
                 if !store.validSelection && store.state.preview != nil && !store.paths.isEmpty && !store.state.busy {
                     Text("Reload the file list").foregroundStyle(.secondary)
                 }
                 Button { store.start() } label: {
-                    Label("Start Download", systemImage: "arrow.down.circle.fill")
+                    Label(startAction.title, systemImage: startAction.icon)
                         .fontWeight(.semibold).padding(.horizontal, 18)
                 }
                 .disabled(!store.validSelection || store.submitting)
                 .buttonStyle(StartButton())
             }.padding(.horizontal, 32).padding(.vertical, 16)
         }
-        .onChange(of: store.paths) { _, _ in
-            if !store.hasTorrent { store.mode = "http" }
+        .task(id: [store.state.preview?.id ?? "", store.transferFolder.path] +
+              store.state.rows.filter { $0.progress.finished }.map(\.id)) {
+            local.removeAll()
+            guard let preview = store.state.preview else { return }
+            let found = await store.localWeights(for: preview.snapshot)
+            if !Task.isCancelled { local = found }
         }
         .onChange(of: store.previewID) { _, _ in filter = "" }
     }
 
     private func weights(_ p: Preview) -> some View {
+        let included = Set(store.state.matchingTransfer?.job.snapshot.files.map(\.path) ?? [])
         let files = p.snapshot.files.filter { filter.isEmpty || $0.path.localizedCaseInsensitiveContains(filter) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
@@ -107,6 +131,14 @@ struct NewDownload: View {
                                 Text(file.path).lineLimit(1).truncationMode(.middle).help(file.path)
                             }.toggleStyle(.checkbox).disabled(p.locked)
                             Spacer()
+                            if included.contains(file.path) {
+                                Text("In Transfer").font(.caption).foregroundStyle(Color.ocean)
+                            }
+                            if local.contains(file) {
+                                Label("On Disk", systemImage: "internaldrive")
+                                    .font(.caption).foregroundStyle(Color.ocean)
+                                    .help("HF Torrent will verify and reuse the local file if its SHA-256 digest matches.")
+                            }
                             Text(file.format).foregroundStyle(.secondary).font(.callout)
                             Text(bytes(file.size)).monospacedDigit().frame(width: 86, alignment: .trailing)
                         }
@@ -130,23 +162,23 @@ struct NewDownload: View {
                     HStack {
                         Label("Download Mode", systemImage: "arrow.down.circle")
                         Spacer()
-                        if store.hasTorrent {
-                            Picker("Download Mode", selection: $store.mode) {
-                                Text("HTTP(S)").tag("http")
-                                Text("Hybrid").tag("hybrid")
-                                Text("BitTorrent Only").tag("peers")
-                            }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                        } else { CapsuleLabel(title: "HTTP(S)") }
+                        Picker("Download Mode", selection: $store.mode) {
+                            Text("Hybrid").tag("hybrid")
+                            Text("HTTPS").tag("http")
+                            Text("BitTorrent Only").tag("peers")
+                        }.labelsHidden().pickerStyle(.segmented).fixedSize()
                     }
                     Text(modeDescription).font(.callout).foregroundStyle(.secondary)
                 }.padding(.horizontal, 16).padding(.vertical, 13)
                 Divider().padding(.leading, 16)
                 HStack {
-                    Label("Save to", systemImage: "folder")
+                    Label(store.state.matchingTransfer == nil ? "Save to" : "Transfer folder", systemImage: "folder")
                     Spacer()
-                    Text((store.directory.path as NSString).abbreviatingWithTildeInPath)
+                    Text((store.transferFolder.path as NSString).abbreviatingWithTildeInPath)
                         .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                    Button("Change…") { store.chooseFolder() }
+                    if store.state.matchingTransfer == nil {
+                        Button("Change…") { store.chooseFolder() }
+                    }
                 }.padding(.horizontal, 16).frame(height: 46)
                 Divider().padding(.leading, 16)
                 HStack {
@@ -183,9 +215,12 @@ struct NewDownload: View {
     }
 
     private var modeDescription: String {
-        if !store.hasTorrent { return "Download from Hugging Face and create a torrent, or import a matching torrent to use BitTorrent." }
         switch store.mode {
+        case "hybrid" where !store.hasTorrent:
+            return "Use peers and WebSeed for files with matching torrents. Download other files over HTTPS."
         case "hybrid": return "Connect to peers first, then use the Hugging Face WebSeed to fill in missing pieces."
+        case "peers" where !store.hasTorrent:
+            return "Each missing file needs a matching torrent. Weights come only from peers, with no HTTPS fallback."
         case "peers": return "Download weights from BitTorrent peers only. The transfer waits until a peer is available."
         default: return "Download weights directly from Hugging Face and create a torrent to share."
         }

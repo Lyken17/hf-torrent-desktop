@@ -88,7 +88,7 @@ struct Tray: View {
         Divider()
         if store.state.rows.isEmpty { Text("No transfers yet") }
         ForEach(store.state.rows) { row in
-            Button("\(row.job.snapshot.name) · \(row.progress.title)") {
+            Button("\(row.job.snapshot.repo) · \(row.job.snapshot.shortCommit) · \(row.progress.title)") {
                 store.selected = row.id
                 openWindow(id: "transfers")
                 NSApp.activate(ignoringOtherApps: true)
@@ -180,23 +180,41 @@ struct Sidebar: View {
     }
 }
 
+struct TransferHeading: View {
+    let job: Job
+    var compact = false
+
+    var body: some View {
+        let model = job.snapshot
+        let revision = job.revision ?? "Pinned"
+        VStack(alignment: .leading, spacing: compact ? 5 : 7) {
+            Text(model.repo)
+                .font(compact ? .system(size: 14, weight: .semibold) : .system(size: 26, weight: .bold))
+                .lineLimit(1).truncationMode(.middle).help(model.repo)
+            HStack(spacing: compact ? 4 : 6) {
+                Text(revision).lineLimit(1).truncationMode(.middle)
+                Text("·")
+                Text(model.shortCommit).monospaced().fixedSize()
+                Text("·")
+                Text(model.weightCount).fixedSize()
+            }
+            .font(compact ? .caption : .body).foregroundStyle(.secondary)
+            .help("\(revision) · \(model.commit) · \(model.weightCount)")
+        }
+    }
+}
+
 struct SidebarRow: View {
     let row: Transfer
     let selected: Bool
     var body: some View {
         let p = row.progress
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
+            TransferHeading(job: row.job, compact: true)
+            if !p.finished { ProgressView(value: row.ratio).controlSize(.small) }
+            HStack(spacing: 5) {
                 Image(systemName: p.phase == "seeding" ? "arrow.up.circle.fill" : "shippingbox.fill")
                     .foregroundStyle(p.color)
-                Text(row.job.snapshot.name).fontWeight(.medium).lineLimit(1)
-                Spacer()
-            }
-            Text(row.job.snapshot.files.count == 1 ? row.job.snapshot.files[0].path :
-                 "\(row.job.snapshot.files.count) weight files")
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-            if !p.finished { ProgressView(value: row.ratio).controlSize(.small) }
-            HStack {
                 Text(p.title).foregroundStyle(p.color)
                 Spacer()
                 Text(p.finished ? bytes(row.job.snapshot.size) : row.ratio.formatted(.percent))

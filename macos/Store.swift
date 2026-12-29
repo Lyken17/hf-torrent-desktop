@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct Weight: Decodable, Identifiable {
+struct Weight: Decodable, Identifiable, Hashable, Sendable {
     let path: String
     let size: Int64
     let sha256: String
@@ -22,18 +22,20 @@ struct Snapshot: Decodable {
     let repo, commit: String
     let files: [Weight]
     var size: Int64 { files.reduce(0) { $0 + $1.size } }
-    var name: String { String(repo.split(separator: "/").last ?? "") }
+    var shortCommit: String { String(commit.prefix(6)) }
+    var weightCount: String { files.count == 1 ? "1 weight file" : "\(files.count) weight files" }
 }
 
 struct Preview: Decodable {
     let id: String
     let snapshot: Snapshot
     let locked: Bool
-    let torrentFiles: [String]
+    let torrentFiles: [[String]]
 }
 
 struct Job: Decodable {
     let id, dir, mode: String
+    let peer, revision: String?
     let snapshot: Snapshot
     let seed, `public`: Bool
 }
@@ -73,7 +75,7 @@ struct SeedTime: Decodable {
 
 struct Metrics: Decodable {
     let phase: String
-    let transferred, checked, http, bt, uploaded: Int64
+    let transferred, checked, reused, http, bt, uploaded: Int64
     let peers: Int
     let trackers: [TrackerStatus]
     let seedTime: SeedTime
@@ -84,6 +86,8 @@ struct Metrics: Decodable {
         switch phase {
         case "downloading": "Downloading"
         case "checking": "Checking Pieces"
+        case "waiting": "Waiting for Shared Weights"
+        case "checkingcache": "Checking Local Files"
         case "verifying": "Verifying Weights"
         case "seeding": "Seeding"
         case "paused": "Paused"
@@ -108,7 +112,7 @@ struct Metrics: Decodable {
 
 struct Transfer: Decodable, Identifiable {
     let job: Job
-    let torrentFile: String
+    let torrentFile, weightsDir: String
     let progress: Metrics
     var id: String { job.id }
     var amount: Int64 { progress.verifying ? progress.checked : progress.transferred }
@@ -125,6 +129,13 @@ struct Dashboard: Decodable {
     var preview: Preview?
     var added, error: String?
     var seeding: Int { rows.filter { $0.progress.phase == "seeding" }.count }
+    var matchingTransfer: Transfer? {
+        guard let model = preview?.snapshot else { return nil }
+        return rows.first {
+            $0.job.snapshot.repo.caseInsensitiveCompare(model.repo) == .orderedSame &&
+            $0.job.snapshot.commit == model.commit
+        }
+    }
 }
 
 func bytes(_ n: Int64) -> String {
@@ -149,7 +160,7 @@ final class Store: ObservableObject {
     @Published var repo = "facebook/opt-125m"
     @Published var revision = "main"
     @Published var paths = Set<String>()
-    @Published var mode = "http"
+    @Published var mode = "hybrid"
     @Published var seed = true
     @Published var discovery = true
     @Published var peer = ""
@@ -196,9 +207,40 @@ final class Store: ObservableObject {
 
     var current: Transfer? { state.rows.first { $0.id == selected } }
     var chosen: [Weight] { state.preview?.snapshot.files.filter { paths.contains($0.path) } ?? [] }
+
+    var transferFolder: URL {
+        guard let row = state.matchingTransfer else { return directory }
+        return URL(fileURLWithPath: row.job.dir).deletingLastPathComponent()
+    }
+
+    // Size is only a preview hint. Rust checks each digest before reuse.
+    func localWeights(for snapshot: Snapshot) async -> Set<Weight> {
+        let folder = transferFolder
+        let blobs = folder.appendingPathComponent("models--" + snapshot.repo.replacingOccurrences(of: "/", with: "--"))
+            .appendingPathComponent("blobs")
+        let previous = state.rows.filter { row in
+            row.progress.finished && row.job.snapshot.repo.caseInsensitiveCompare(snapshot.repo) == .orderedSame &&
+            URL(fileURLWithPath: row.job.dir).deletingLastPathComponent().path == folder.path
+        }.map { URL(fileURLWithPath: $0.weightsDir) }
+        let files = snapshot.files
+        return await Task.detached(priority: .utility) {
+            Set(files.filter { file in
+                let candidates = [blobs.appendingPathComponent(file.sha256)] +
+                    previous.map { $0.appendingPathComponent(file.path) }
+                return candidates.contains { url in
+                    guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                          info.isRegularFile == true, let size = info.fileSize else { return false }
+                    return Int64(size) == file.size
+                }
+            })
+        }.value
+    }
+
     var hasTorrent: Bool {
         guard let preview = state.preview, !paths.isEmpty else { return false }
-        return Set(preview.torrentFiles) == paths
+        let existing = state.matchingTransfer?.job.snapshot.files.map(\.path) ?? []
+        let selection = preview.locked ? paths : paths.union(existing)
+        return preview.torrentFiles.contains { Set($0) == selection }
     }
     var validSelection: Bool {
         previewID == state.preview?.id && lastQuery == query && !state.busy && !paths.isEmpty
@@ -226,7 +268,7 @@ final class Store: ObservableObject {
         guard let c = hf_poll() else { return }
         defer { hf_free(c) }
         let json = String(cString: c)
-        if json != lastJSON {
+        if json != lastJSON || submitting {
             lastJSON = json
             do {
                 let next = try decoder.decode(Dashboard.self, from: Data(json.utf8))
@@ -243,10 +285,15 @@ final class Store: ObservableObject {
                         lastQuery = query
                     }
                     let safetensors = p.snapshot.files.map(\.path).filter { $0.hasSuffix(".safetensors") }
-                    if !p.torrentFiles.isEmpty { paths = Set(p.torrentFiles) }
+                    if let first = p.torrentFiles.first { paths = Set(first) }
                     else if !safetensors.isEmpty { paths = Set(safetensors) }
                     else { paths = Set(p.snapshot.files.prefix(1).map(\.path)) }
-                    mode = p.torrentFiles.isEmpty ? "http" : "hybrid"
+                    mode = next.matchingTransfer?.job.mode ?? "hybrid"
+                    peer = next.matchingTransfer?.job.peer ?? ""
+                    if let previous = next.matchingTransfer?.job {
+                        seed = previous.seed
+                        discovery = previous.public
+                    }
                     previewID = p.id
                 }
                 let active = next.rows.contains { !["ready", "failed", "paused"].contains($0.progress.phase) }
@@ -313,8 +360,8 @@ final class Store: ObservableObject {
     func start() {
         guard let p = state.preview, validSelection, !submitting else { return }
         submitting = true
-        send("start", ["preview": p.id, "paths": Array(paths), "folder": directory.path,
-                       "mode": hasTorrent ? mode : "http", "seed": seed,
+        send("start", ["preview": p.id, "paths": Array(paths), "folder": transferFolder.path,
+                       "mode": mode, "seed": seed,
                        "public": discovery, "peer": mode == "http" ? "" : peer])
     }
 

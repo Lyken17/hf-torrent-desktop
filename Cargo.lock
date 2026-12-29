@@ -926,6 +926,7 @@ dependencies = [
  "anyhow",
  "bendy",
  "hex",
+ "libc",
  "librqbit",
  "librqbit-tracker-comms",
  "reqwest",

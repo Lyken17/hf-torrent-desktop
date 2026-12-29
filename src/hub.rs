@@ -133,6 +133,24 @@ impl Snapshot {
         Ok(())
     }
 
+    pub fn same_revision(&self, other: &Self) -> bool {
+        self.repo.eq_ignore_ascii_case(&other.repo) && self.commit == other.commit
+    }
+
+    // Hub paths define the canonical v1 piece order, regardless of the order
+    // in which the selections were submitted or imported.
+    pub fn union(&self, other: &Self) -> Result<Self> {
+        ensure!(self.same_revision(other), "Different model revisions");
+        let mut result = self.clone();
+        result.files.extend_from_slice(&other.files);
+        result.files.sort_by(|a, b| a.path.cmp(&b.path));
+        result.files.dedup();
+        // Two records with the same path but different digests or sizes
+        // survive deduplication and fail the unique path check.
+        result.validate()?;
+        Ok(result)
+    }
+
     pub fn select(&self, paths: &[String]) -> Result<Self> {
         let selected: HashSet<_> = paths.iter().collect();
         let mut result = self.clone();
@@ -318,52 +336,66 @@ impl Hub {
     ) -> Result<()> {
         let mut previous = 0;
         for spec in &snapshot.files {
-            let url = self.resolve(snapshot, spec)?;
-            let path = dir.join(&spec.path);
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .await?;
-            let mut offset = file.metadata().await?.len();
-            ensure!(
-                offset <= spec.size,
-                "The partial download is larger than the source file"
-            );
-            progress(previous + offset, 0);
-            for attempt in 0..4 {
-                if offset == spec.size {
-                    break;
-                }
-                let result = async {
-                    let mut response = self
-                        .response(&url, spec.size, offset, spec.size - 1)
-                        .await?;
-                    while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
-                        ensure!(
-                            offset + chunk.len() as u64 <= spec.size,
-                            "Downloaded data exceeds the expected size"
-                        );
-                        file.write_all(&chunk).await?;
-                        offset += chunk.len() as u64;
-                        progress(previous + offset, chunk.len() as u64);
-                    }
-                    ensure!(offset == spec.size, "The HTTP response ended early");
-                    Ok::<_, anyhow::Error>(())
-                }
-                .await;
-                if let Err(error) = result {
-                    file.flush().await?;
-                    if attempt == 3 {
-                        return Err(error).context(format!("Could not download {}", spec.path));
-                    }
-                    offset = file.metadata().await?.len();
-                    sleep(Duration::from_secs(1 << attempt)).await;
-                }
-            }
-            file.sync_all().await?;
+            self.download_file(snapshot, spec, &dir.join(&spec.path), |n, received| {
+                progress(previous + n, received)
+            })
+            .await?;
             previous += spec.size;
         }
+        Ok(())
+    }
+
+    pub async fn download_file(
+        &self,
+        snapshot: &Snapshot,
+        spec: &Weight,
+        path: &Path,
+        mut progress: impl FnMut(u64, u64),
+    ) -> Result<()> {
+        let url = self.resolve(snapshot, spec)?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .await?;
+        let mut offset = file.metadata().await?.len();
+        ensure!(
+            offset <= spec.size,
+            "The partial download is larger than the source file"
+        );
+        progress(offset, 0);
+        for attempt in 0..4 {
+            if offset == spec.size {
+                break;
+            }
+            let result = async {
+                let mut response = self
+                    .response(&url, spec.size, offset, spec.size - 1)
+                    .await?;
+                while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+                    ensure!(
+                        offset + chunk.len() as u64 <= spec.size,
+                        "Downloaded data exceeds the expected size"
+                    );
+                    file.write_all(&chunk).await?;
+                    offset += chunk.len() as u64;
+                    progress(offset, chunk.len() as u64);
+                }
+                ensure!(offset == spec.size, "The HTTP response ended early");
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            if let Err(error) = result {
+                file.flush().await?;
+                if attempt == 3 {
+                    return Err(error).context(format!("Could not download {}", spec.path));
+                }
+                offset = file.metadata().await?.len();
+                sleep(Duration::from_secs(1 << attempt)).await;
+            }
+        }
+        file.sync_all().await?;
         Ok(())
     }
 }
