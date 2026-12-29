@@ -191,6 +191,8 @@ struct SidebarRow: View {
                     .foregroundStyle(p.color)
                 Text(row.job.snapshot.name).fontWeight(.medium).lineLimit(1)
                 Spacer()
+                Text(String(row.job.snapshot.commit.prefix(8)))
+                    .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).fixedSize()
             }
             Text(row.job.snapshot.files.count == 1 ? row.job.snapshot.files[0].path :
                  "\(row.job.snapshot.files.count) weight files")

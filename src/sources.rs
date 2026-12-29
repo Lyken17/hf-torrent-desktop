@@ -43,7 +43,26 @@ impl Part {
 // Never combine piece hashes from separate torrents. In a v1 torrent the
 // last piece of one file can include the beginning of the next file.
 async fn plan(job: &Job, library: &Path) -> Result<Vec<Part>> {
-    let selected = &job.snapshot;
+    let mut remaining = job.snapshot.clone();
+    let mut parts = vec![];
+    // A user may import a torrent for just the extra files. Keep that
+    // swarm pinned even when the cache contains a larger overlapping one.
+    let pin = job.source_file(library);
+    if pin.try_exists()? {
+        let torrent = read_torrent(&pin).await?;
+        let snapshot = torrent.selection(&remaining)?;
+        let paths: HashSet<_> = snapshot.files.iter().map(|f| &f.path).collect();
+        remaining.files.retain(|f| !paths.contains(&f.path));
+        parts.push(Part {
+            snapshot,
+            source: Some(torrent),
+            progress: Meter::default(),
+        });
+        if remaining.files.is_empty() {
+            return Ok(parts);
+        }
+    }
+    let selected = &remaining;
     let mut candidates = vec![];
     let mut seen = HashSet::new();
     let mut consider = |torrent: Torrent| {
@@ -85,8 +104,7 @@ async fn plan(job: &Job, library: &Path) -> Result<Vec<Part>> {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| crate::hub::valid_hex(n, 32))
                 && let Ok(previous) = crate::engine::read_job(&path)
-                && previous.snapshot.repo == selected.repo
-                && previous.snapshot.commit == selected.commit
+                && previous.snapshot.same_revision(selected)
             {
                 previous.torrent_file()
             } else {
@@ -115,16 +133,16 @@ async fn plan(job: &Job, library: &Path) -> Result<Vec<Part>> {
         covered.extend(part.snapshot.files.iter().map(|f| f.path.clone()));
         true
     });
-    let mut rest = selected.clone();
-    rest.files.retain(|f| !covered.contains(&f.path));
-    if !rest.files.is_empty() {
-        candidates.push(Part {
-            snapshot: rest,
+    parts.extend(candidates);
+    remaining.files.retain(|f| !covered.contains(&f.path));
+    if !remaining.files.is_empty() {
+        parts.push(Part {
+            snapshot: remaining,
             source: None,
             progress: Meter::default(),
         });
     }
-    Ok(candidates)
+    Ok(parts)
 }
 
 pub async fn download(

@@ -133,6 +133,24 @@ impl Snapshot {
         Ok(())
     }
 
+    pub fn same_revision(&self, other: &Self) -> bool {
+        self.repo.eq_ignore_ascii_case(&other.repo) && self.commit == other.commit
+    }
+
+    // Hub paths define the canonical v1 piece order, regardless of the order
+    // in which the selections were submitted or imported.
+    pub fn union(&self, other: &Self) -> Result<Self> {
+        ensure!(self.same_revision(other), "Different model revisions");
+        let mut result = self.clone();
+        result.files.extend_from_slice(&other.files);
+        result.files.sort_by(|a, b| a.path.cmp(&b.path));
+        result.files.dedup();
+        // Two records with the same path but different digests or sizes
+        // survive deduplication and fail the unique path check.
+        result.validate()?;
+        Ok(result)
+    }
+
     pub fn select(&self, paths: &[String]) -> Result<Self> {
         let selected: HashSet<_> = paths.iter().collect();
         let mut result = self.clone();

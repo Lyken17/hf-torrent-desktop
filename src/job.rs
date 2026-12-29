@@ -39,6 +39,13 @@ pub struct Job {
     pub shared: bool,
     #[serde(default, alias = "auto_hybrid")]
     pub auto_sources: bool,
+    // A larger selection has a different info hash. Leave the earlier
+    // metadata in place for sharing, resuming, and subset discovery.
+    #[serde(default)]
+    pub generation: u32,
+    // Read-only candidates from duplicate records saved in other folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_dirs: Vec<PathBuf>,
     pub mode: Mode,
     pub public: bool,
     pub seed: bool,
@@ -181,8 +188,16 @@ impl Job {
         library.join(format!("{}.time", self.id))
     }
 
+    fn metadata_id(&self) -> String {
+        if self.generation == 0 {
+            self.id.clone()
+        } else {
+            format!("{}-{}", self.id, self.generation)
+        }
+    }
+
     pub fn source_file(&self, library: &Path) -> PathBuf {
-        library.join(format!("{}.source", self.id))
+        library.join(format!("{}.source", self.metadata_id()))
     }
 
     // Only touch copies owned by this job. The file selected for import is never edited.
@@ -191,6 +206,7 @@ impl Job {
         path: &Path,
         expected_hash: Option<&str>,
         settings: &Settings,
+        allow_subset: bool,
     ) -> Result<Option<String>> {
         if !path.try_exists()? {
             return Ok(None);
@@ -198,9 +214,14 @@ impl Job {
         check_dir(path.parent().context("Torrent folder not found")?)?;
         let original = read_torrent_bytes(path).await?;
         let mut torrent = Torrent::parse(&original)?;
-        torrent.matches(&self.snapshot)?;
+        let complete = if allow_subset {
+            torrent.selection(&self.snapshot)?.files.len() == self.snapshot.files.len()
+        } else {
+            torrent.matches(&self.snapshot)?;
+            true
+        };
         let hash = hex::encode(torrent.hash()?);
-        if let Some(expected) = expected_hash {
+        if let Some(expected) = expected_hash.filter(|_| complete) {
             ensure!(
                 hash == expected,
                 "The torrent's info hash differs from the transfer's info hash"
@@ -211,7 +232,7 @@ impl Job {
         if bytes != original {
             crate::engine::save_atomic(path, &bytes)?;
         }
-        Ok(Some(hash))
+        Ok(complete.then_some(hash))
     }
 
     pub async fn sync_trackers(
@@ -220,12 +241,19 @@ impl Job {
         expected_hash: Option<&str>,
         settings: &Settings,
     ) -> Result<()> {
+        // An imported subset can remain cached after switching to HTTPS.
+        // Only a full source shares an info hash with the combined export.
         let source = self
-            .sync_metadata(&self.source_file(library), expected_hash, settings)
+            .sync_metadata(
+                &self.source_file(library),
+                expected_hash,
+                settings,
+                self.auto_sources || self.mode == Mode::Http,
+            )
             .await;
         let hash = expected_hash.or_else(|| source.as_ref().ok()?.as_deref());
         let export = self
-            .sync_metadata(&self.torrent_file(), hash, settings)
+            .sync_metadata(&self.torrent_file(), hash, settings, false)
             .await;
         source.context("Could not update the cached torrent")?;
         export.context("Could not update the shared torrent")?;
@@ -246,7 +274,7 @@ impl Job {
                 "{}-{}-{}.torrent",
                 self.snapshot.repo.replace('/', "--"),
                 &self.snapshot.commit[..8],
-                self.id
+                self.metadata_id()
             ));
         }
         self.dir.join(format!(

@@ -6,6 +6,18 @@ struct NewDownload: View {
     @State private var filter = ""
     @State private var local = Set<Weight>()
 
+    private var startAction: (title: String, icon: String) {
+        guard let row = store.state.matchingTransfer else { return ("Start Download", "arrow.down.circle.fill") }
+        if !store.paths.isSubset(of: Set(row.job.snapshot.files.map(\.path))) {
+            return ("Add to Transfer", "plus.circle.fill")
+        }
+        switch row.progress.phase {
+        case "paused": return ("Resume Transfer", "play.circle.fill")
+        case "failed": return ("Retry Transfer", "arrow.clockwise.circle.fill")
+        default: return ("Show Transfer", "arrow.right.circle.fill")
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -70,14 +82,14 @@ struct NewDownload: View {
                     Text("Reload the file list").foregroundStyle(.secondary)
                 }
                 Button { store.start() } label: {
-                    Label("Start Download", systemImage: "arrow.down.circle.fill")
+                    Label(startAction.title, systemImage: startAction.icon)
                         .fontWeight(.semibold).padding(.horizontal, 18)
                 }
                 .disabled(!store.validSelection || store.submitting)
                 .buttonStyle(StartButton())
             }.padding(.horizontal, 32).padding(.vertical, 16)
         }
-        .task(id: [store.state.preview?.id ?? "", store.directory.path] +
+        .task(id: [store.state.preview?.id ?? "", store.transferFolder.path] +
               store.state.rows.filter { $0.progress.finished }.map(\.id)) {
             local.removeAll()
             guard let preview = store.state.preview else { return }
@@ -88,6 +100,7 @@ struct NewDownload: View {
     }
 
     private func weights(_ p: Preview) -> some View {
+        let included = Set(store.state.matchingTransfer?.job.snapshot.files.map(\.path) ?? [])
         let files = p.snapshot.files.filter { filter.isEmpty || $0.path.localizedCaseInsensitiveContains(filter) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
@@ -118,6 +131,9 @@ struct NewDownload: View {
                                 Text(file.path).lineLimit(1).truncationMode(.middle).help(file.path)
                             }.toggleStyle(.checkbox).disabled(p.locked)
                             Spacer()
+                            if included.contains(file.path) {
+                                Text("In Transfer").font(.caption).foregroundStyle(Color.ocean)
+                            }
                             if local.contains(file) {
                                 Label("On Disk", systemImage: "internaldrive")
                                     .font(.caption).foregroundStyle(Color.ocean)
@@ -156,11 +172,13 @@ struct NewDownload: View {
                 }.padding(.horizontal, 16).padding(.vertical, 13)
                 Divider().padding(.leading, 16)
                 HStack {
-                    Label("Save to", systemImage: "folder")
+                    Label(store.state.matchingTransfer == nil ? "Save to" : "Transfer folder", systemImage: "folder")
                     Spacer()
-                    Text((store.directory.path as NSString).abbreviatingWithTildeInPath)
+                    Text((store.transferFolder.path as NSString).abbreviatingWithTildeInPath)
                         .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                    Button("Change…") { store.chooseFolder() }
+                    if store.state.matchingTransfer == nil {
+                        Button("Change…") { store.chooseFolder() }
+                    }
                 }.padding(.horizontal, 16).frame(height: 46)
                 Divider().padding(.leading, 16)
                 HStack {

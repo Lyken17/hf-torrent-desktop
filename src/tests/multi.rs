@@ -2,16 +2,7 @@ use super::*;
 use crate::{cache::repository, storage::Files};
 use std::net::SocketAddr;
 
-// Exercise the same lookup and start commands as New Download. Serve both
-// metadata and byte ranges locally, with public peer discovery disabled.
-async fn start(
-    source: &Path,
-    root: &Path,
-    library: &Path,
-    model: &Snapshot,
-    mode: Mode,
-    peer: Option<SocketAddr>,
-) -> Result<Engine> {
+pub(super) async fn write_model(source: &Path, model: &Snapshot) -> Result<()> {
     let siblings: Vec<_> = model
         .files
         .iter()
@@ -28,6 +19,20 @@ async fn start(
         }))?,
     )
     .await?;
+    Ok(())
+}
+
+// Exercise the same lookup and start commands as New Download. Serve both
+// metadata and byte ranges locally, with public peer discovery disabled.
+async fn start(
+    source: &Path,
+    root: &Path,
+    library: &Path,
+    model: &Snapshot,
+    mode: Mode,
+    peer: Option<SocketAddr>,
+) -> Result<Engine> {
+    write_model(source, model).await?;
     let engine = Engine::new(library.to_owned(), origin(source, false).await?)?;
     engine.send(&json!({"kind":"lookup", "repo": model.repo, "revision":"main"}).to_string());
     let preview = timeout(Duration::from_secs(5), async {

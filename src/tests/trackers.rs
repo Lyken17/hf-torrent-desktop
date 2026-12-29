@@ -452,7 +452,10 @@ async fn global_list_syncs_all_managed_seeds_including_paused_and_offline() -> R
         } else {
             dir.join("weights")
         };
-        let (model, mut torrent) = fixture(&data, &[1024 + i]).await?;
+        let (mut model, _) = fixture(&data, &[1024 + i]).await?;
+        // Distinct commits keep the four lifecycle states independent.
+        model.commit = format!("{i:040x}");
+        let mut torrent = Torrent::verify(&model, &data, |_| {}).await?;
         let mode = if phase == "ready" {
             Mode::Http
         } else {

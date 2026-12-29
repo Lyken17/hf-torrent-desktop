@@ -1,0 +1,308 @@
+use super::*;
+use crate::{cache::repository, engine::read_job};
+
+fn state(engine: &Engine) -> Value {
+    let view: Value = serde_json::from_str(&engine.poll()).unwrap();
+    assert!(view["error"].is_null(), "{}", view["error"]);
+    view
+}
+
+// Wait for the actor to acknowledge a new preview or selection. An existing
+// row may already be ready, so waiting only on its phase is insufficient.
+async fn command(engine: &Engine, mut request: Value) -> Result<Value> {
+    let old = state(engine)["preview"]["id"].clone();
+    let start = request["kind"] == "start";
+    if start {
+        request["preview"] = old.clone();
+        request["seed"] = false.into();
+        request["public"] = false.into();
+    }
+    engine.send(&request.to_string());
+    Ok(timeout(Duration::from_secs(5), async {
+        loop {
+            let view = state(engine);
+            let id = &view["preview"]["id"];
+            if (start && !view["added"].is_null()) || (!start && id.is_string() && *id != old) {
+                break view;
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_commit_grows_one_transfer_and_a_new_main_commit_stays_separate() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let (mut model, combined) = fixture(source.path(), &[357, 701]).await?;
+    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+    multi::write_model(source.path(), &model).await?;
+    let lookup = json!({"kind":"lookup","repo":model.repo,"revision":"main"});
+    command(&engine, lookup.clone()).await?;
+    let first =
+        json!({"kind":"start","folder":root.path(),"mode":"http","paths":[model.files[1].path]});
+    let id = command(&engine, first.clone()).await?["added"].clone();
+    assert_eq!(until(&engine, "ready").await?["http"], 701);
+    let initial = state(&engine)["rows"][0].clone();
+    let old_export = Path::new(initial["torrent_file"].as_str().unwrap());
+    let original = fs::read(old_export).await?;
+    fs::remove_file(source.path().join(&model.files[1].path)).await?;
+
+    // A different spelling and a full revision resolve to the same selection.
+    command(
+        &engine,
+        json!({"kind":"lookup","repo":"Test/Model","revision":model.commit}),
+    )
+    .await?;
+    let other = root.path().join("changed-default");
+    let add = json!({"kind":"start","folder":other,"mode":"http","paths":[model.files[0].path]});
+    assert_eq!(command(&engine, add).await?["added"], id);
+    let p = until(&engine, "ready").await?;
+    assert_eq!(p["reused"], 701);
+    assert_eq!(p["http"], model.total());
+    assert_eq!(p["hash"], hex::encode(combined.hash()?));
+    assert!(!other.exists());
+    let view = state(&engine);
+    assert_eq!(view["rows"].as_array().unwrap().len(), 1);
+    let row = &view["rows"][0];
+    assert_eq!(row["job"]["snapshot"], json!(model));
+    assert_eq!(fs::read(old_export).await?, original);
+    assert_eq!(
+        fs::read(row["torrent_file"].as_str().unwrap()).await?,
+        combined.encode()?
+    );
+
+    // Neither a subset nor the whole set should create another record or
+    // overwrite the combined torrent and its traffic counters.
+    assert_eq!(command(&engine, first.clone()).await?["rows"], view["rows"]);
+    let repeat = json!({"kind":"start","folder":root.path(),"mode":"peers",
+        "paths":[model.files[1].path,model.files[0].path]});
+    assert_eq!(command(&engine, repeat).await?["rows"], view["rows"]);
+    drop(engine);
+
+    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+    assert_eq!(until(&engine, "ready").await?["http"], 0);
+    assert_eq!(state(&engine)["rows"][0]["job"], row["job"]);
+    model.commit.replace_range(39.., "b"); // Identical eight-character prefix.
+    multi::write_model(source.path(), &model).await?;
+    command(&engine, lookup).await?;
+    let changed = command(&engine, first.clone()).await?;
+    assert_ne!(changed["added"], id);
+    assert_eq!(changed["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(until(&engine, "ready").await?["http"], 0);
+    assert_eq!(
+        fs::read_to_string(Path::new(row["job"]["dir"].as_str().unwrap()).join("refs/main"))
+            .await?,
+        model.commit
+    );
+    command(
+        &engine,
+        json!({"kind":"lookup","repo":"other/model","revision":"main"}),
+    )
+    .await?;
+    let third =
+        json!({"kind":"start","folder":root.path(),"mode":"http","paths":[model.files[0].path]});
+    assert_eq!(
+        command(&engine, third).await?["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    until(&engine, "ready").await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_subset_uses_its_own_swarm_within_the_existing_transfer() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let (model, combined) = fixture(source.path(), &[250, PIECE + 123]).await?;
+    multi::write_model(source.path(), &model).await?;
+    let subset = model.select(&[model.files[1].path.clone()])?;
+    let torrent = Torrent::verify(&subset, source.path(), |_| {}).await?;
+    let import = source.path().join("second.torrent");
+    fs::write(&import, torrent.encode()?).await?;
+    let seed = Swarm::open(
+        &Hub::new()?,
+        &subset,
+        &torrent,
+        &test_files(&subset, source.path(), true)?,
+        Role::Seed,
+        Network::default(),
+    )
+    .await?;
+    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+    command(
+        &engine,
+        json!({"kind":"lookup","repo":model.repo,"revision":"main"}),
+    )
+    .await?;
+    let first =
+        json!({"kind":"start","folder":root.path(),"mode":"http","paths":[model.files[0].path]});
+    let id = command(&engine, first).await?["added"].clone();
+    until(&engine, "ready").await?;
+    let repo = repository(&root.path().canonicalize()?, &model, None)?;
+    // The larger swarm has no seeder. Explicitly importing the smaller one
+    // should still work and its info hash must not leak into the final export.
+    fs::write(repo.join("torrents/whole.torrent"), combined.encode()?).await?;
+    command(&engine, json!({"kind":"import","path":import})).await?;
+    let second = json!({"kind":"start","folder":root.path(),"mode":"peers",
+        "paths":[model.files[1].path],"peer":seed.address().to_string()});
+    assert_eq!(command(&engine, second).await?["added"], id);
+    let p = until(&engine, "ready").await?;
+    assert_eq!(p["http"], 250);
+    assert_eq!(p["bt"], subset.total());
+    assert_eq!(p["hash"], hex::encode(combined.hash()?));
+    drop(engine);
+    drop(seed);
+    let engine = Engine::new(library.path().into(), Hub::at("http://127.0.0.1:1/")?)?;
+    assert_eq!(until(&engine, "ready").await?["hash"], p["hash"]);
+    assert_eq!(state(&engine)["rows"].as_array().unwrap().len(), 1);
+    engine.send(&json!({"kind":"remove","id":id}).to_string());
+    until(&engine, "removed").await?;
+    assert_eq!(fs::read(import).await?, torrent.encode()?);
+    assert_eq!(library.path().read_dir()?.count(), 0);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_selections_are_consolidated_before_restore_and_stay_removed() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let (model, combined) = fixture(source.path(), &[512, 328]).await?;
+    let hub = origin(source.path(), false).await?;
+    let other = tempfile::tempdir()?;
+    let mut exports = vec![];
+    for (file, folder) in model.files.iter().zip([&root, &other]) {
+        let repo = repository(&folder.path().canonicalize()?, &model, None)?;
+        let mut job = test_job(
+            model.select(std::slice::from_ref(&file.path))?,
+            &repo,
+            Mode::Http,
+        );
+        job.shared = true;
+        job.run(&hub, library.path(), Meter::default()).await?;
+        exports.push(job.torrent_file());
+        let record = library.path().join(format!("{}.json", job.id));
+        fs::write(&record, serde_json::to_vec(&job)?).await?;
+        assert_eq!(read_job(&record)?.id, job.id);
+    }
+    let open = || Engine::new(library.path().into(), Hub::at("http://127.0.0.1:1/")?);
+    for _ in 0..2 {
+        let engine = open()?;
+        let p = until(&engine, "ready").await?;
+        assert_eq!(p["hash"], hex::encode(combined.hash()?));
+        assert_eq!(p["http"], 0);
+        let view = state(&engine);
+        assert_eq!(view["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(view["rows"][0]["job"]["snapshot"], json!(model));
+    }
+    assert!(exports.iter().all(|p| p.is_file()));
+    let engine = open()?;
+    until(&engine, "ready").await?;
+    let id = state(&engine)["rows"][0]["job"]["id"].clone();
+    engine.send(&json!({"kind":"remove","id":id}).to_string());
+    until(&engine, "removed").await?;
+    drop(engine);
+    let engine = open()?;
+    // A command reply establishes that the actor finished restoring records.
+    engine.send(r#"{"kind":"read_trackers","id":"restore"}"#);
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let view = state(&engine);
+            if !view["settings_reply"].is_null() {
+                assert_eq!(view["rows"], json!([]));
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adding_files_to_a_running_transfer_releases_the_previous_worker() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let (model, combined) = fixture(source.path(), &[1144, 2049]).await?;
+    multi::write_model(source.path(), &model).await?;
+    let first = model.select(&[model.files[0].path.clone()])?;
+    let torrent = Torrent::verify(&first, source.path(), |_| {}).await?;
+    let import = source.path().join("first.torrent");
+    fs::write(&import, torrent.encode()?).await?;
+    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+    command(&engine, json!({"kind":"import","path":import})).await?;
+    let start =
+        json!({"kind":"start","folder":root.path(),"mode":"peers","paths":[model.files[0].path]});
+    let id = command(&engine, start).await?["added"].clone();
+    until(&engine, "downloading").await?;
+    command(
+        &engine,
+        json!({"kind":"lookup","repo":model.repo,"revision":"main"}),
+    )
+    .await?;
+    let duplicate =
+        json!({"kind":"start","folder":root.path(),"mode":"http","paths":[model.files[0].path]});
+    let unchanged = command(&engine, duplicate).await?;
+    assert_eq!(unchanged["added"], id);
+    assert_eq!(unchanged["rows"][0]["job"]["mode"], "peers");
+    let add = json!({"kind":"start","folder":root.path(),"mode":"http",
+        "paths":[model.files[0].path,model.files[1].path]});
+    let updated = command(&engine, add).await?;
+    assert_eq!(updated["added"], id);
+    assert_eq!(updated["rows"].as_array().unwrap().len(), 1);
+    let p = until(&engine, "ready").await?;
+    assert_eq!(p["hash"], hex::encode(combined.hash()?));
+    assert_eq!(p["http"], model.total());
+    assert_eq!(p["bt"], 0);
+    assert_eq!(fs::read(import).await?, torrent.encode()?);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_over_https_keeps_subset_metadata_separate_on_restart() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let (model, combined) = fixture(source.path(), &[1090, 2189]).await?;
+    multi::write_model(source.path(), &model).await?;
+    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+    command(
+        &engine,
+        json!({"kind":"lookup","repo":model.repo,"revision":"main"}),
+    )
+    .await?;
+    let first =
+        json!({"kind":"start","folder":root.path(),"mode":"http","paths":[model.files[0].path]});
+    let id = command(&engine, first).await?["added"].clone();
+    until(&engine, "ready").await?;
+    let added = model.select(&[model.files[1].path.clone()])?;
+    let import = source.path().join("second.torrent");
+    let subset = Torrent::verify(&added, source.path(), |_| {}).await?;
+    fs::write(&import, subset.encode()?).await?;
+    command(&engine, json!({"kind":"import","path":import})).await?;
+    let mut start =
+        json!({"kind":"start","folder":root.path(),"mode":"peers","paths":[model.files[1].path]});
+    assert_eq!(command(&engine, start.clone()).await?["added"], id);
+    until(&engine, "downloading").await?;
+    engine.send(&json!({"kind":"pause","id":id}).to_string());
+    until(&engine, "paused").await?;
+    start["mode"] = json!("http");
+    assert_eq!(command(&engine, start).await?["added"], id);
+    let hash = hex::encode(combined.hash()?);
+    assert_eq!(until(&engine, "ready").await?["hash"], hash);
+    drop(engine);
+
+    let engine = Engine::new(library.path().into(), Hub::at("http://127.0.0.1:1/")?)?;
+    assert_eq!(until(&engine, "ready").await?["hash"], hash);
+    assert_eq!(state(&engine)["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read(import).await?, subset.encode()?);
+    Ok(())
+}

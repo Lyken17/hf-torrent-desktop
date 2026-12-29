@@ -124,16 +124,46 @@ fn legacy_folders(job: &Job) -> Vec<PathBuf> {
         .collect()
 }
 
-async fn import_legacy(folders: &[PathBuf], spec: &Weight, blob: &Path) -> Result<bool> {
-    for dir in folders {
-        let path = dir.join("weights").join(&spec.path);
+async fn import_existing(
+    legacy: &[PathBuf],
+    previous: &[PathBuf],
+    spec: &Weight,
+    blob: &Path,
+) -> Result<bool> {
+    let candidates = legacy
+        .iter()
+        .map(|d| d.join("weights").join(&spec.path))
+        .chain(previous.iter().flat_map(|d| {
+            [
+                d.join("blobs").join(&spec.sha256),
+                d.join("weights").join(&spec.path),
+            ]
+        }));
+    for path in candidates {
         if !path.is_file() || path.canonicalize().ok().as_ref() != Some(&path) {
             continue;
         }
         if matches(&path, spec).await? {
-            // Both names are read-only inputs. No payload is moved or copied.
-            fs::hard_link(&path, blob)
-                .context("Could not link the verified weight to the cache")?;
+            match fs::hard_link(&path, blob) {
+                Ok(()) => (),
+                Err(e) if e.kind() == ErrorKind::CrossesDevices => {
+                    // A merged record may refer to another volume. Publish a
+                    // complete verified copy without changing its original.
+                    let tmp = blob.with_extension(format!("{}.tmp", next_id()));
+                    let result = async {
+                        tokio::fs::copy(&path, &tmp).await?;
+                        ensure!(matches(&tmp, spec).await?, "Local file changed during copy");
+                        fs::rename(&tmp, blob)?;
+                        Ok::<_, anyhow::Error>(())
+                    }
+                    .await;
+                    if result.is_err() {
+                        let _ = fs::remove_file(&tmp);
+                    }
+                    result?;
+                }
+                Err(e) => return Err(e).context("Could not link the verified weight to the cache"),
+            }
             return Ok(true);
         }
     }
@@ -296,7 +326,8 @@ impl Cache {
             let partial = partials.join(&spec.sha256);
             let incoming = blob.with_extension("incomplete");
             if matches(blob, spec).await?
-                || (!blob.exists() && import_legacy(&legacy, spec, blob).await?)
+                || (!blob.exists()
+                    && import_existing(&legacy, &job.previous_dirs, spec, blob).await?)
             {
                 reused += spec.size;
             } else if cache_only {

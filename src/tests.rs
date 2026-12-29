@@ -9,6 +9,7 @@ use tokio::fs;
 mod cache;
 mod multi;
 mod trackers;
+mod transfers;
 
 fn test_files(snapshot: &Snapshot, dir: &Path, read_only: bool) -> Result<crate::storage::Files> {
     crate::job::prepare_files(dir, snapshot, read_only)?;
@@ -371,6 +372,8 @@ fn test_job(snapshot: Snapshot, dir: &Path, mode: Mode) -> Job {
     Job {
         shared: false,
         auto_sources: false,
+        generation: 0,
+        previous_dirs: vec![],
         id: crate::engine::next_id(),
         snapshot,
         dir: dir.to_owned(),

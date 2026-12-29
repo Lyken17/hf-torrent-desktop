@@ -121,7 +121,7 @@ impl Torrent {
 
     pub fn matches(&self, snapshot: &Snapshot) -> Result<()> {
         ensure!(
-            self.repo()? == snapshot.repo && self.info.name == snapshot.commit,
+            self.repo()?.eq_ignore_ascii_case(&snapshot.repo) && self.info.name == snapshot.commit,
             "The torrent does not match this model revision"
         );
         ensure!(
@@ -172,7 +172,7 @@ impl Torrent {
 
     pub fn selection(&self, full: &Snapshot) -> Result<Snapshot> {
         ensure!(
-            self.repo()? == full.repo && self.info.name == full.commit,
+            self.repo()?.eq_ignore_ascii_case(&full.repo) && self.info.name == full.commit,
             "The torrent does not match this model revision"
         );
         let names: Vec<_> = self.info.files.iter().map(|f| f.path.join("/")).collect();

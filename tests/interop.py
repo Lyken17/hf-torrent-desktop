@@ -30,7 +30,12 @@ try:
     assert metadata[b"announce-list"] == [[url] for url in trackers]
     assert params.trackers == [url.decode() for url in trackers]
     assert len(params.trackers) == 91
-    assert str(params.ti.info_hashes().v1) == "2ae3c812091737d99c461f9604ddf21200f62800"
+    pair = os.environ.get("HF_QA_MULTI") == "yes"
+    expected = {"pytorch_model.bin": "2d74da6615135c58cf3cf9ad4cb11e7c613ff9e55fe658a47ab83b6c8d1174a9"}
+    if pair:
+        expected["flax_model.msgpack"] = "61c60ec52ed43038fff0fbbd68b080c94b0d94b4c8458dbd65965f9b17631c89"
+    info_hash = "9f2cd52b44f9fb78fdb8413c9d40bb63aa0c3b1a" if pair else "2ae3c812091737d99c461f9604ddf21200f62800"
+    assert str(params.ti.info_hashes().v1) == info_hash
     params.flags |= lt.torrent_flags.override_trackers | lt.torrent_flags.override_web_seeds
     params.trackers = []
     params.tracker_tiers = []
@@ -49,11 +54,11 @@ try:
             assert time.monotonic() < deadline, handle.status().progress
             time.sleep(0.2)
         size = handle.status().total_payload_download
-        assert size == 250540281
-        with (Path(folder) / params.ti.name() / "pytorch_model.bin").open("rb") as weight:
-            digest = hashlib.file_digest(weight, "sha256").hexdigest()
-        assert digest == "2d74da6615135c58cf3cf9ad4cb11e7c613ff9e55fe658a47ab83b6c8d1174a9"
-        print(f"PASS window closed, libtorrent {lt.version}, BT {size}, SHA-256 {digest}")
+        assert size == (501025722 if pair else 250540281)
+        for name, digest in expected.items():
+            with (Path(folder) / params.ti.name() / name).open("rb") as weight:
+                assert hashlib.file_digest(weight, "sha256").hexdigest() == digest
+        print(f"PASS window closed, libtorrent {lt.version}, BT {size}, {len(expected)} verified files")
         ses.remove_torrent(handle)
 finally:
     app.terminate()
