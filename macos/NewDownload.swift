@@ -19,6 +19,7 @@ struct NewDownload: View {
     }
 
     var body: some View {
+        let choosingModel = !store.state.busy && store.state.preview == nil
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
@@ -59,10 +60,21 @@ struct NewDownload: View {
                         weights(p)
                         settings
                     } else {
-                        ContentUnavailableView("Choose a Model", systemImage: "shippingbox",
-                                               description: Text("Enter a model ID and click Load Files, or import a .torrent file."))
+                        ContentUnavailableView {
+                            Label("Choose a Model", systemImage: "shippingbox")
+                        } description: {
+                            Text("""
+                            Try **facebook/opt-125m** or **openai/whisper-tiny**.
+                            Click **Load Files** or import a .torrent file.
+                            """)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                }.padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 24)
+                }
+                .padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 24)
+                .containerRelativeFrame(choosingModel ? .vertical : [])
             }
             Divider()
             HStack(spacing: 12) {

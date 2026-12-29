@@ -90,6 +90,8 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     await save("settings", window: settings)
     settings.close()
     print("PASS native settings + manual tracker preview + timed seeding")
+    store.selected = nil
+    await save("choose-model")
     store.lookup()
     await waitFor("model") { store.validSelection && store.hasTorrent }
     guard store.mode == first.job.mode, store.state.matchingTransfer?.id == first.id else { exit(16) }
