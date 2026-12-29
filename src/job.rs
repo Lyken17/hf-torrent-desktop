@@ -79,6 +79,7 @@ pub struct Progress {
     pub checked: u64,
     pub reused: u64,
     pub http: u64,
+    pub hf_mirror: u64,
     pub bt: u64,
     pub uploaded: u64,
     pub peers: u32,
@@ -140,7 +141,7 @@ async fn save_export(path: &Path, torrent: &Torrent) -> Result<()> {
         if previous == bytes {
             return Ok(());
         }
-        // Only refresh old tracker metadata for the same repo and full info dictionary.
+        // Refresh trackers and WebSeeds only for the same repository and full info dictionary.
         let mut original = Torrent::parse(&previous)?;
         original.replace_trackers(torrent.trackers().cloned().collect());
         ensure!(
@@ -355,9 +356,9 @@ impl Job {
                 };
                 let mut swarm =
                     Swarm::open(hub, &self.snapshot, &torrent, &files, role, net).await?;
-                let (prior_http, prior_bt) = {
+                let (prior_http, prior_mirror, prior_bt) = {
                     let p = progress.lock().unwrap();
-                    (p.http, p.bt)
+                    (p.http, p.hf_mirror, p.bt)
                 };
                 let mut last_progress = Instant::now();
                 let mut last = 0;
@@ -393,6 +394,7 @@ impl Job {
                             p.transferred = stats.done;
                         }
                         p.http = prior_http + stats.http;
+                        p.hf_mirror = prior_mirror + stats.hf_mirror;
                         p.bt = prior_bt + stats.bt;
                         p.peers = stats.peers;
                         p.trackers = swarm.trackers();
@@ -400,7 +402,7 @@ impl Job {
                             (role == Role::Peers
                                 && stats.peers == 0
                                 && last_progress.elapsed() > Duration::from_secs(5))
-                            .then(|| "Waiting for a seeder. Choose Enable WebSeed to download missing pieces from Hugging Face.".into())
+                            .then(|| "Waiting for a seeder. Choose Enable WebSeed to download missing pieces from Hugging Face and HF-Mirror.".into())
                         });
                     }
                     if stats.finished {

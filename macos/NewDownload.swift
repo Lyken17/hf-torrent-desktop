@@ -217,8 +217,8 @@ struct NewDownload: View {
     private var modeDescription: String {
         switch store.mode {
         case "hybrid" where !store.hasTorrent:
-            return "Use peers and WebSeed for files with matching torrents. Download other files over HTTPS."
-        case "hybrid": return "Connect to peers first, then use the Hugging Face WebSeed to fill in missing pieces."
+            return "Use peers and WebSeeds from Hugging Face and HF-Mirror. Files without matching torrents use direct HTTPS."
+        case "hybrid": return "Connect to peers first, then fetch missing pieces from Hugging Face and HF-Mirror in parallel."
         case "peers" where !store.hasTorrent:
             return "Each missing file needs a matching torrent. Weights come only from peers, with no HTTPS fallback."
         case "peers": return "Download weights from BitTorrent peers only. The transfer waits until a peer is available."

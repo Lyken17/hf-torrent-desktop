@@ -25,6 +25,9 @@ try:
     params = lt.load_torrent_file(path)
     metadata = lt.bdecode(Path(path).read_bytes())
     trackers = Path("resources/trackerslist/trackers_all.txt").read_bytes().split()
+    urls = [f"https://{site}/facebook/opt-125m/resolve/" for site in ("huggingface.co", "hf-mirror.com")]
+    assert metadata[b"url-list"] == [url.encode() for url in urls]
+    assert params.url_seeds == urls
     assert b"httpseeds" not in metadata
     assert metadata[b"announce"] == trackers[0]
     assert metadata[b"announce-list"] == [[url] for url in trackers]

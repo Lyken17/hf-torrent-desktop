@@ -349,6 +349,7 @@ impl Actor {
                 p.hash.clone_from(&prior.hash);
             }
             p.http = prior.http;
+            p.hf_mirror = prior.hf_mirror;
             p.bt = prior.bt;
             p.uploaded = prior.uploaded;
             p.seed_time = prior.seed_time;

@@ -1,6 +1,6 @@
 # HF Torrent
 
-HF Torrent is a native macOS app for downloading and sharing Hugging Face model weights. Choose individual files, download them from the Hub or BitTorrent peers, and share a torrent after verification. In Hybrid mode, the Hugging Face WebSeed can supply every piece if no peers are available.
+HF Torrent is a native macOS app for downloading and sharing Hugging Face model weights. Choose individual files, download them from the Hub or BitTorrent peers, and share a torrent after verification. In Hybrid mode, [Hugging Face](https://huggingface.co/) and [HF-Mirror](https://hf-mirror.com/) can supply missing pieces in parallel, even when no peers are available.
 
 The app uses SwiftUI and AppKit for the interface and a Rust library for transfers, verification, and storage. It includes its own BitTorrent client.
 
@@ -41,7 +41,7 @@ HF Torrent lists public weight files with LFS SHA-256 digests from the Hub API. 
 
 | Download mode | How it works |
 | --- | --- |
-| Hybrid | Connect to BitTorrent peers first, then use the Hugging Face WebSeed to fill in missing pieces. Download files without a matching torrent over HTTPS. |
+| Hybrid | Give BitTorrent peers a head start, then fetch missing pieces from both WebSeeds. Files without a matching torrent use direct HTTPS from Hugging Face. |
 | HTTPS | Download directly from Hugging Face. Interrupted transfers resume from the size of the partial file. Use this mode to create the first torrent for a set of weights. |
 | BitTorrent Only | Reuse verified local files and download missing weights exclusively from peers. Each missing file needs a matching torrent. If no peers are available, the transfer waits. |
 
@@ -49,9 +49,11 @@ Both **Hybrid** and **BitTorrent Only** look for an exact torrent first, then fo
 
 There is no public torrent index. If **BitTorrent Only** reports a file without a matching torrent, import a matching HF Torrent file and retry. To allow HTTPS downloads, choose **Enable WebSeed** in the transfer menu to switch to Hybrid. All modes retrieve a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
 
-After verification the app creates one torrent for the full selection. Its piece hashes follow the combined file order, including pieces that span file boundaries. Seeding uses this combined torrent.
+Hybrid alternates new WebSeed pieces between Hugging Face and HF-Mirror. Each request uses the same pinned commit. If a request fails, returns an invalid byte range, or fails piece verification, the app retries the piece on the other site and directs new pieces there for 30 seconds. Each site can see the model and file paths requested from it. Choose **HTTPS** to download directly from Hugging Face without contacting the mirror.
 
-HF Torrent supports the BitTorrent v1 multi-file format it generates, with 4 MiB pieces and a Hugging Face WebSeed. It uses TCP over IPv4 for peer connections. Arbitrary third-party torrents, magnet links, browser WebRTC peers, private models, and gated models are unsupported.
+After verification the app creates one torrent for the full selection. Its piece hashes follow the combined file order, including pieces that span file boundaries. Seeding uses this combined torrent. Exports include both WebSeeds in the BEP 19 `url-list`. The app also uses both sites for older single-source torrents. Changing the WebSeed list preserves the info hash and the swarm.
+
+HF Torrent supports the BitTorrent v1 multi-file format it generates, with 4 MiB pieces and commit-specific paths. It uses TCP over IPv4 for peer connections. Arbitrary third-party torrents, magnet links, browser WebRTC peers, private models, and gated models are unsupported.
 
 ## Add files to an existing transfer
 
@@ -111,7 +113,7 @@ The default [bundled list](resources/trackerslist/trackers_all.txt) is a snapsho
 
 ## Peer discovery and tracker responses
 
-Automatic discovery is on by default. Hybrid downloads, BitTorrent Only downloads, and seeding use trackers, DHT, and local network discovery. Trackers exchange peer addresses. The weights travel between peers or come from Hugging Face. HTTP(S) downloads contact trackers only if the app starts seeding afterward.
+Automatic discovery is on by default. Hybrid downloads, BitTorrent Only downloads, and seeding use trackers, DHT, and local network discovery. Trackers exchange peer addresses. The weights travel between peers or come from the selected mode’s HTTP sources. HTTP(S) downloads contact trackers only if the app starts seeding afterward.
 
 In the transfer view, **Trackers** sits next to **Connected Peers**. The first number counts trackers whose latest announce succeeded. The second is the number of trackers enabled for that transfer. Click the numbers to inspect response times, peer counts, and failures. Filter by URL or by status. A successful tracker may return zero peers, duplicate peers, or unreachable peers. **Connected Peers** shows the actual connection count.
 
@@ -123,7 +125,7 @@ To connect directly, copy the TCP listening port from the seeding Mac and enter 
 - Other peers and trackers may see your IP address and the torrent's info hash. Only share weights you have permission to redistribute. For a direct Hub download without seeding, select **HTTPS** and turn off **Seed after verification**.
 - Each transfer has its own shareable `.torrent` file and seeding timer. Removing a transfer stops it and removes its record while keeping the files and torrent on disk. Older `weights/` folders stay on disk when files are added to the shared cache.
 - Transfer records, cached torrents, and `settings.json` live in `~/Library/Application Support/HF Torrent/Jobs/`. Each transfer's `.time` file records elapsed seeding time and whether the limit was reached. The app saves the timer every 15 seconds and on pause, stop, or normal exit. A forced quit or power loss may discard the latest interval.
-- Traffic counters reset when the app restarts. Hybrid downloads can request duplicate pieces, so transferred bytes may differ from the size of verified files.
+- In Hybrid transfers, **HTTP sources** breaks down the **HTTP(S)** total by site. The Hugging Face count includes direct HTTPS transfers. Retries and overlapping peer requests can increase traffic beyond the verified file size. Counters reset when the app restarts.
 
 ## Tests
 
@@ -136,7 +138,7 @@ cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked
 ```
 
-The following integration tests use the network. Run `opt_http` first to download about 250 MB from Hugging Face into `target/opt-125m/`. Subsequent runs reuse and verify the file. The `opt_reuse` test adds about 250 MB of Flax weights to `target/opt-125m/cache/` on the first run. Run `opt_multi_hybrid` after `opt_reuse` to test the combined selection using a local seeder and a local HTTP WebSeed with real weights. The WebSeed test downloads another complete copy, and the hybrid test fetches some pieces from the Hub. The HTTPS tracker-list test reads the upstream list. BitTorrent peers stay on loopback throughout the tests.
+The following integration tests use the network. Run `opt_http` first to download about 250 MB from Hugging Face into `target/opt-125m/`. Subsequent runs reuse and verify the file. The `opt_reuse` test adds about 250 MB of Flax weights to `target/opt-125m/cache/` on the first run. Run `opt_multi_hybrid` after `opt_reuse` to test the combined selection using a local seeder and two local WebSeeds with real weights. The `opt_webseed` test downloads a complete copy from both public WebSeeds and reports the byte count for each site. The `opt_hybrid` test mixes peer and public WebSeed traffic. The HTTPS tracker-list test reads the upstream list. BitTorrent peers stay on loopback throughout the tests.
 
 ```sh
 cargo test --release --locked opt_http -- --ignored --nocapture
