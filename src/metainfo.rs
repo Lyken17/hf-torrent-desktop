@@ -8,7 +8,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use tokio::{fs::File, io::AsyncReadExt};
 
-use crate::hub::{Hub, Site, Snapshot, valid_hex, validate_path, validate_repo};
+use crate::hub::{Hub, Site, Snapshot, valid_hex, validate_path, validate_repo, webseeds};
 use crate::storage::Files;
 
 pub const PIECE: usize = 4 * 1024 * 1024;
@@ -92,10 +92,7 @@ impl Torrent {
             announce: TRACKERS[0].to_owned(),
             announce_list: TRACKERS.iter().map(|&url| vec![url.to_owned()]).collect(),
             info,
-            webseeds: Site::ALL
-                .iter()
-                .map(|site| format!("{}{repo}/resolve/", site.base()))
-                .collect(),
+            webseeds: webseeds(repo).map(|seed| seed.url).collect(),
         }
     }
 

@@ -31,6 +31,38 @@ async fn command(engine: &Engine, mut request: Value) -> Result<Value> {
     .await?)
 }
 
+#[tokio::test]
+async fn webseed_previews_follow_the_loaded_repository_and_import() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let (model, torrent) = fixture(source.path(), &[357, 701]).await?;
+    multi::write_model(source.path(), &model).await?;
+    let path = source.path().join("sample.torrent");
+    fs::write(&path, torrent.encode()?).await?;
+    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+
+    let lookup = json!({"kind":"lookup","repo":"other/model","revision":"main"});
+    let preview = command(&engine, lookup).await?;
+    assert_eq!(preview["preview"]["torrent_files"], json!([]));
+    assert_eq!(
+        preview["preview"]["webseeds"],
+        json!([
+            {"name":"Hugging Face","url":"https://huggingface.co/other/model/resolve/"},
+            {"name":"HF-Mirror","url":"https://hf-mirror.com/other/model/resolve/"}
+        ])
+    );
+
+    let imported = command(&engine, json!({"kind":"import","path":path})).await?;
+    assert_eq!(
+        imported["preview"]["webseeds"],
+        json!([
+            {"name":"Hugging Face","url":"https://huggingface.co/test/model/resolve/"},
+            {"name":"HF-Mirror","url":"https://hf-mirror.com/test/model/resolve/"}
+        ])
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn same_commit_grows_one_transfer_and_a_new_main_commit_stays_separate() -> Result<()> {
     let source = tempfile::tempdir()?;

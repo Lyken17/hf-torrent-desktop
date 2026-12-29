@@ -26,11 +26,16 @@ struct Snapshot: Decodable {
     var weightCount: String { files.count == 1 ? "1 weight file" : "\(files.count) weight files" }
 }
 
+struct WebSeedInfo: Decodable {
+    let name, url: String
+}
+
 struct Preview: Decodable {
     let id: String
     let snapshot: Snapshot
     let locked: Bool
     let torrentFiles: [[String]]
+    let webseeds: [WebSeedInfo]
 }
 
 struct Job: Decodable {

@@ -90,6 +90,8 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     await save("settings", window: settings)
     settings.close()
     print("PASS native settings + manual tracker preview + timed seeding")
+    store.selected = nil
+    await save("choose-model")
     store.lookup()
     await waitFor("model") { store.validSelection && store.hasTorrent }
     guard store.mode == first.job.mode, store.state.matchingTransfer?.id == first.id else { exit(16) }
@@ -100,6 +102,7 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     await waitFor("overlapping selection") { store.mode == "hybrid" && store.chosen.count == 2 }
     store.mode = "http"
     guard store.mode == "http" else { exit(17) }
+    await save("https")
     store.mode = "hybrid"
     await save("new")
     store.mode = "peers"
@@ -136,6 +139,8 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     let before = store.state.rows[0]
     store.loadTorrent(URL(fileURLWithPath: first.torrentFile))
     await waitFor("import") { store.state.preview?.locked == true && store.validSelection }
+    store.mode = "hybrid"
+    await save("imported-hybrid")
     store.peer = "127.0.0.1:\(port)"
     store.discovery = false
     store.mode = "peers"
