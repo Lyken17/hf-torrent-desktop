@@ -55,6 +55,8 @@ HF Torrent supports the BitTorrent v1 multi-file format it generates, with 4 MiB
 
 ## Add files to an existing transfer
 
+The sidebar and transfer details show the full model ID above the branch or tag, the first six characters of the commit, and the weight file count. **Pinned** appears when no branch or tag is known.
+
 HF Torrent keeps one transfer per model and full commit ID. A branch, tag, or pinned revision that resolves to the same commit uses the same transfer and download folder. If `main` moves to a different commit, click **Load Files** again to start a separate transfer for that revision.
 
 For example, download `pytorch_model.bin` from `facebook/opt-125m`. Open **New Download**, select just `flax_model.msgpack`, and click **Add to Transfer**. The original row now includes both files. Leaving a file unchecked keeps it in the existing transfer. Selecting only files marked **In Transfer** opens the current transfer without restarting a running download or seeder. Paused and failed transfers can be resumed or retried.

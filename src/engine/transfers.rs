@@ -34,6 +34,17 @@ impl Actor {
             .iter()
             .find(|row| row.job.snapshot.same_revision(&requested))
             .cloned();
+        // Imports and pinned commits have no branch of their own. Keep a
+        // known name even when subsequent requests use the commit ID.
+        let revision = existing
+            .as_ref()
+            .and_then(|r| r.job.revision.clone())
+            .or_else(|| {
+                selected
+                    .revision
+                    .clone()
+                    .filter(|r| !crate::hub::valid_hex(r, 40))
+            });
         let (id, snapshot, folder, generation) = if let Some(row) = &existing {
             let job = &row.job;
             let snapshot = job.snapshot.union(&requested)?;
@@ -46,6 +57,21 @@ impl Actor {
             {
                 // Re-selecting a running or completed subset should not
                 // disconnect peers, reset the timer or change privacy settings.
+                if revision != job.revision {
+                    let mut updated = job.clone();
+                    updated.revision = revision;
+                    self.save(&updated)?;
+                    if let Some(row) = self
+                        .state
+                        .lock()
+                        .unwrap()
+                        .rows
+                        .iter_mut()
+                        .find(|r| r.job.id == job.id)
+                    {
+                        row.job = updated;
+                    }
+                }
                 return Ok(job.id.clone());
             }
             let folder = job.dir.parent().context("Missing transfer folder")?;
@@ -90,6 +116,7 @@ impl Actor {
         let job = Job {
             id: id.clone(),
             snapshot,
+            revision,
             shared: true,
             dir,
             generation,
@@ -153,6 +180,9 @@ impl Actor {
     fn merge_saved_pair(&self, current: &Job, older: &Job) -> Result<Job> {
         let mut job = current.clone();
         let snapshot = job.snapshot.union(&older.snapshot)?;
+        if job.revision.is_none() {
+            job.revision.clone_from(&older.revision);
+        }
         if snapshot != job.snapshot {
             let root = job.dir.parent().context("Missing transfer folder")?;
             job.dir = crate::cache::repository(root, &snapshot, None)?;

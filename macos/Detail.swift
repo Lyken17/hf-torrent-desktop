@@ -15,10 +15,7 @@ struct DetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(model.name).font(.system(size: 26, weight: .bold)).lineLimit(1)
-                        Text("\(model.repo)  ·  \(model.commit.prefix(8))").foregroundStyle(.secondary).textSelection(.enabled)
-                    }
+                    TransferHeading(job: row.job).textSelection(.enabled)
                     Spacer()
                     controls
                     Menu {

@@ -46,7 +46,9 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     }
     let hasPair = ProcessInfo.processInfo.environment["HF_QA_MULTI"] == "yes"
     await waitFor("restored seeder") { store.state.seeding == 1 }
-    guard store.state.rows.count == 1 else { exit(22) }
+    guard store.state.rows.count == 1, let heading = store.state.rows.first?.job,
+          heading.snapshot.repo == "facebook/opt-125m", heading.revision == "main",
+          heading.snapshot.shortCommit == "27dcfa" else { exit(22) }
     if ProcessInfo.processInfo.environment["HF_QA_INTEROP"] == "yes" {
         let seed = store.state.rows[0]
         guard let window = NSApp.windows.first(where: { $0.title == "HF Torrent" }) else { exit(5) }
@@ -68,6 +70,9 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
         exit(0)
     }
     let first = store.state.rows[0]
+    guard first.job.snapshot.weightCount == "1 weight file" else { exit(24) }
+    store.selected = first.id
+    await save("one-file")
     let port = first.progress.port!
     guard store.state.trackerCount == 91, first.progress.trackers.isEmpty else { exit(9) }
     store.send("read_trackers", ["id": "manual", "text": "udp://localhost:9999/announce\nbad"])
@@ -119,6 +124,7 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
         await waitFor("merged multi-file Hybrid") { store.current?.progress.phase == "ready" }
         guard store.state.rows.count == 1, let pair = store.current, pair.id == first.id,
               pair.job.mode == "hybrid", pair.job.snapshot.files.count == 2,
+              pair.job.revision == "main", pair.job.snapshot.weightCount == "2 weight files",
               pair.weightsDir.contains("/models--facebook--opt-125m/snapshots/"),
               pair.progress.reused == 501025722, pair.progress.bt == 0, pair.progress.http == 0,
               pair.progress.hash == "9f2cd52b44f9fb78fdb8413c9d40bb63aa0c3b1a" else { exit(19) }

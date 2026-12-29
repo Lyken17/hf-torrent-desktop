@@ -46,6 +46,7 @@ async fn same_commit_grows_one_transfer_and_a_new_main_commit_stays_separate() -
     let id = command(&engine, first.clone()).await?["added"].clone();
     assert_eq!(until(&engine, "ready").await?["http"], 701);
     let initial = state(&engine)["rows"][0].clone();
+    assert_eq!(initial["job"]["revision"], "main");
     let old_export = Path::new(initial["torrent_file"].as_str().unwrap());
     let original = fs::read(old_export).await?;
     fs::remove_file(source.path().join(&model.files[1].path)).await?;
@@ -68,6 +69,7 @@ async fn same_commit_grows_one_transfer_and_a_new_main_commit_stays_separate() -
     assert_eq!(view["rows"].as_array().unwrap().len(), 1);
     let row = &view["rows"][0];
     assert_eq!(row["job"]["snapshot"], json!(model));
+    assert_eq!(row["job"]["revision"], "main");
     assert_eq!(fs::read(old_export).await?, original);
     assert_eq!(
         fs::read(row["torrent_file"].as_str().unwrap()).await?,
@@ -304,5 +306,62 @@ async fn retry_over_https_keeps_subset_metadata_separate_on_restart() -> Result<
     assert_eq!(until(&engine, "ready").await?["hash"], hash);
     assert_eq!(state(&engine)["rows"].as_array().unwrap().len(), 1);
     assert_eq!(fs::read(import).await?, subset.encode()?);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_recovers_a_matching_ref_and_keeps_it_after_the_branch_moves() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let (model, _) = fixture(source.path(), &[300]).await?;
+    let repo = repository(&root.path().canonicalize()?, &model, Some("release/fp16"))?;
+    let mut job = test_job(model, &repo, Mode::Http);
+    job.shared = true;
+    job.paused = true;
+    let path = library.path().join(format!("{}.json", job.id));
+    fs::write(&path, serde_json::to_vec(&job)?).await?;
+    let refs = repo.join("refs");
+    let other_commit = "d".repeat(40);
+    fs::write(refs.join("main"), &other_commit).await?;
+    std::os::unix::fs::symlink("release/fp16", refs.join("linked"))?;
+    for _ in 0..2 {
+        let engine = Engine::new(library.path().into(), Hub::at("http://127.0.0.1:1/")?)?;
+        until(&engine, "paused").await?;
+        assert_eq!(state(&engine)["rows"][0]["job"]["revision"], "release/fp16");
+        assert_eq!(read_job(&path)?.revision.as_deref(), Some("release/fp16"));
+        drop(engine);
+        fs::write(refs.join("release/fp16"), &other_commit).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_lookup_adds_a_label_to_a_pinned_transfer_without_restarting() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let (model, _) = fixture(source.path(), &[480]).await?;
+    multi::write_model(source.path(), &model).await?;
+    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+    command(
+        &engine,
+        json!({"kind":"lookup","repo":model.repo,"revision":model.commit}),
+    )
+    .await?;
+    let start =
+        json!({"kind":"start","folder":root.path(),"mode":"http","paths":[model.files[0].path]});
+    let first = command(&engine, start.clone()).await?;
+    assert!(first["rows"][0]["job"]["revision"].is_null());
+    let before = until(&engine, "ready").await?;
+    command(
+        &engine,
+        json!({"kind":"lookup","repo":model.repo,"revision":"release/v2"}),
+    )
+    .await?;
+    let updated = command(&engine, start).await?;
+    assert_eq!(updated["added"], first["added"]);
+    assert_eq!(updated["rows"][0]["job"]["revision"], "release/v2");
+    assert_eq!(updated["rows"][0]["progress"], before);
     Ok(())
 }

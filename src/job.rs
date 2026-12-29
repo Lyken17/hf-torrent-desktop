@@ -34,6 +34,9 @@ pub enum Mode {
 pub struct Job {
     pub id: String,
     pub snapshot: Snapshot,
+    // Display the branch or tag used to resolve the immutable snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     pub dir: PathBuf,
     #[serde(default)]
     pub shared: bool,

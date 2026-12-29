@@ -21,7 +21,7 @@ if [[ -f "$flax" ]]; then
 fi
 id=11111111111111111111111111111111
 cat > "$HF_QA_ROOT/Jobs/$id.json" <<JSON
-{"id":"$id","snapshot":{"repo":"facebook/opt-125m","commit":"27dcfa74d334bc871f3234de431e71c6eeba5dd6","files":[{"path":"pytorch_model.bin","size":250540281,"sha256":"2d74da6615135c58cf3cf9ad4cb11e7c613ff9e55fe658a47ab83b6c8d1174a9"}]},"dir":"$legacy","mode":"http","public":false,"seed":true,"paused":false,"peer":null}
+{"id":"$id","revision":"main","snapshot":{"repo":"facebook/opt-125m","commit":"27dcfa74d334bc871f3234de431e71c6eeba5dd6","files":[{"path":"pytorch_model.bin","size":250540281,"sha256":"2d74da6615135c58cf3cf9ad4cb11e7c613ff9e55fe658a47ab83b6c8d1174a9"}]},"dir":"$legacy","mode":"http","public":false,"seed":true,"paused":false,"peer":null}
 JSON
 binary="target/HF Torrent QA.app/Contents/MacOS/HF Torrent"
 "$binary" -ApplePersistenceIgnoreState YES

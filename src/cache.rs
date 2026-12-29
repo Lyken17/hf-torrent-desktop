@@ -52,6 +52,41 @@ pub fn repository(folder: &Path, snapshot: &Snapshot, revision: Option<&str>) ->
     Ok(dir)
 }
 
+// Older records only stored the commit. Prefer a matching main ref, or
+// a single unambiguous named ref. Never follow links outside the cache.
+pub fn cached_revision(dir: &Path, commit: &str) -> Option<String> {
+    let refs = dir.join("refs");
+    check_dir(dir).ok()?;
+    check_dir(&refs).ok()?;
+    let mut pending = vec![refs.clone()];
+    let mut names = Vec::new();
+    while let Some(parent) = pending.pop() {
+        for entry in fs::read_dir(parent).ok()?.flatten() {
+            let path = entry.path();
+            let Some(name) = path.strip_prefix(&refs).ok().and_then(Path::to_str) else {
+                continue;
+            };
+            if validate_path(name).is_err() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                pending.push(path);
+            } else if meta.is_file()
+                && meta.len() <= 42
+                && !valid_hex(name, 40)
+                && fs::read_to_string(&path).is_ok_and(|value| value.trim() == commit)
+            {
+                if name == "main" {
+                    return Some(name.to_owned());
+                }
+                names.push(name.to_owned());
+            }
+        }
+    }
+    (names.len() == 1).then(|| names.pop().unwrap())
+}
+
 async fn lock_blob(path: &Path, progress: &Meter) -> Result<File> {
     let file = OpenOptions::new()
         .create(true)

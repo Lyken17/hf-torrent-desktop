@@ -370,6 +370,7 @@ use serde_json::{Value, json};
 
 fn test_job(snapshot: Snapshot, dir: &Path, mode: Mode) -> Job {
     Job {
+        revision: None,
         shared: false,
         auto_sources: false,
         generation: 0,

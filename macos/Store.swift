@@ -22,7 +22,8 @@ struct Snapshot: Decodable {
     let repo, commit: String
     let files: [Weight]
     var size: Int64 { files.reduce(0) { $0 + $1.size } }
-    var name: String { String(repo.split(separator: "/").last ?? "") }
+    var shortCommit: String { String(commit.prefix(6)) }
+    var weightCount: String { files.count == 1 ? "1 weight file" : "\(files.count) weight files" }
 }
 
 struct Preview: Decodable {
@@ -34,7 +35,7 @@ struct Preview: Decodable {
 
 struct Job: Decodable {
     let id, dir, mode: String
-    let peer: String?
+    let peer, revision: String?
     let snapshot: Snapshot
     let seed, `public`: Bool
 }

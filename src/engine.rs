@@ -294,7 +294,19 @@ impl Actor {
                 continue;
             }
             match read_job(&path) {
-                Ok(job) => jobs.push(job),
+                Ok(mut job) => {
+                    if job.shared
+                        && job.revision.is_none()
+                        && let Some(name) =
+                            crate::cache::cached_revision(&job.dir, &job.snapshot.commit)
+                    {
+                        job.revision = Some(name);
+                        // Cache the historical label before the branch moves.
+                        // A read-only library should still display the transfer.
+                        let _ = self.save(&job);
+                    }
+                    jobs.push(job);
+                }
                 Err(e) => {
                     self.state.lock().unwrap().error =
                         Some(format!("Could not restore {} ({e:#})", path.display()))
