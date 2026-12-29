@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use crate::{
-    hub::{Hub, Snapshot},
+    hub::{Hub, Snapshot, WebSeedInfo, webseeds},
     job::{Job, Meter, Mode, Phase, SeedTime, read_torrent},
     metainfo::Torrent,
     settings::{ImportPreview, SETTINGS_FILE, Settings},
@@ -87,6 +87,7 @@ struct Preview {
     snapshot: Snapshot,
     locked: bool,
     torrent_files: Vec<Vec<String>>,
+    webseeds: Vec<WebSeedInfo>,
     #[serde(skip)]
     sources: Vec<Torrent>,
     #[serde(skip)]
@@ -108,6 +109,7 @@ impl Preview {
         }
         Ok(Self {
             id: next_id(),
+            webseeds: webseeds(&snapshot.repo).collect(),
             snapshot,
             locked: false,
             revision: Some(revision.to_owned()),
@@ -122,6 +124,7 @@ impl Preview {
         let paths = snapshot.files.iter().map(|f| f.path.clone()).collect();
         Ok(Self {
             id: next_id(),
+            webseeds: webseeds(&snapshot.repo).collect(),
             snapshot,
             locked: true,
             revision: None,

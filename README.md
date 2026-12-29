@@ -49,6 +49,8 @@ Both **Hybrid** and **BitTorrent Only** look for an exact torrent first, then fo
 
 There is no public torrent index. If **BitTorrent Only** reports a file without a matching torrent, import a matching HF Torrent file and retry. To allow HTTPS downloads, choose **Enable WebSeed** in the transfer menu to switch to Hybrid. All modes retrieve a small amount of metadata from the Hub over HTTPS to check paths, sizes, and SHA-256 digests.
 
+Select **Hybrid** to see the **WebSeeds** for the loaded model under **Download Mode**. Each row shows the provider and the base URL used in exported torrents. Use the copy button to copy the full URL.
+
 Hybrid alternates new WebSeed pieces between Hugging Face and HF-Mirror. Each request uses the same pinned commit. If a request fails, returns an invalid byte range, or fails piece verification, the app retries the piece on the other site and directs new pieces there for 30 seconds. Each site can see the model and file paths requested from it. Choose **HTTPS** to download directly from Hugging Face without contacting the mirror.
 
 After verification the app creates one torrent for the full selection. Its piece hashes follow the combined file order, including pieces that span file boundaries. Seeding uses this combined torrent. Exports include both WebSeeds in the BEP 19 `url-list`. The app also uses both sites for older single-source torrents. Changing the WebSeed list preserves the info hash and the swarm.

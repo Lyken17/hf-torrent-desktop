@@ -58,7 +58,7 @@ struct NewDownload: View {
                         }
                     } else if let p = store.state.preview {
                         weights(p)
-                        settings
+                        settings(p)
                     } else {
                         ContentUnavailableView {
                             Label("Choose a Model", systemImage: "shippingbox")
@@ -166,7 +166,7 @@ struct NewDownload: View {
         }
     }
 
-    private var settings: some View {
+    private func settings(_ preview: Preview) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle(title: "Transfer Settings")
             Card {
@@ -182,6 +182,10 @@ struct NewDownload: View {
                     }
                     Text(modeDescription).font(.callout).foregroundStyle(.secondary)
                 }.padding(.horizontal, 16).padding(.vertical, 13)
+                if store.mode == "hybrid" {
+                    Divider().padding(.leading, 16)
+                    webseedList(preview.webseeds)
+                }
                 Divider().padding(.leading, 16)
                 HStack {
                     Label(store.state.matchingTransfer == nil ? "Save to" : "Transfer folder", systemImage: "folder")
@@ -226,11 +230,32 @@ struct NewDownload: View {
         }
     }
 
+    private func webseedList(_ seeds: [WebSeedInfo]) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 24) {
+            Label("WebSeeds", systemImage: "globe")
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                ForEach(seeds, id: \.url) { seed in
+                    GridRow {
+                        Text(seed.name).fontWeight(.medium).fixedSize()
+                        Text(verbatim: seed.url)
+                            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            .textSelection(.enabled).help(seed.url)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { copyText(seed.url) } label: { Image(systemName: "doc.on.doc") }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Copy \(seed.name) WebSeed URL")
+                            .help("Copy \(seed.name) WebSeed URL")
+                    }
+                }
+            }.font(.callout)
+        }.padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
     private var modeDescription: String {
         switch store.mode {
         case "hybrid" where !store.hasTorrent:
-            return "Use peers and WebSeeds from Hugging Face and HF-Mirror. Files without matching torrents use direct HTTPS."
-        case "hybrid": return "Connect to peers first, then fetch missing pieces from Hugging Face and HF-Mirror in parallel."
+            return "Use peers and WebSeeds for matching torrents. Other files download directly from Hugging Face."
+        case "hybrid": return "Connect to peers first, then fetch missing pieces from the WebSeeds in parallel."
         case "peers" where !store.hasTorrent:
             return "Each missing file needs a matching torrent. Weights come only from peers, with no HTTPS fallback."
         case "peers": return "Download weights from BitTorrent peers only. The transfer waits until a peer is available."

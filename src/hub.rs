@@ -173,6 +173,23 @@ pub enum Site {
     HfMirror,
 }
 
+#[derive(Clone, Serialize)]
+pub struct WebSeedInfo {
+    name: &'static str,
+    pub url: String,
+}
+
+// The preview and the torrent's BEP 19 url-list share the same repository URLs.
+pub fn webseeds(repo: &str) -> impl Iterator<Item = WebSeedInfo> {
+    Site::ALL.into_iter().map(move |site| WebSeedInfo {
+        name: match site {
+            Site::HuggingFace => "Hugging Face",
+            Site::HfMirror => "HF-Mirror",
+        },
+        url: format!("{}{repo}/resolve/", site.base()),
+    })
+}
+
 impl Site {
     pub const ALL: [Self; 2] = [Self::HuggingFace, Self::HfMirror];
 
