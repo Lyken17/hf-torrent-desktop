@@ -32,12 +32,14 @@ async fn command(engine: &Engine, mut request: Value) -> Result<Value> {
 }
 
 #[test]
-fn model_input_accepts_ids_and_hugging_face_model_pages() -> Result<()> {
+fn model_input_accepts_ids_and_hugging_face_or_modelscope_pages() -> Result<()> {
     use crate::hub::model_id;
     let repo = "Qwen/Qwen3.5-0.8B";
     for input in [
         repo,
         "https://huggingface.co/Qwen/Qwen3.5-0.8B",
+        "https://www.modelscope.ai/models/Qwen/Qwen3.5-0.8B",
+        "https://modelscope.ai/models/Qwen/Qwen3.5-0.8B/?ref=share#usage",
         "  https://huggingface.co/Qwen/Qwen3.5-0.8B/?ref=share#usage  ",
     ] {
         assert_eq!(model_id(input)?, repo);
@@ -51,6 +53,10 @@ fn model_input_accepts_ids_and_hugging_face_model_pages() -> Result<()> {
         "https://huggingface.co/team/model/blob/main/config.json",
         "https://huggingface.co/team/../model",
         "https://huggingface.co/team%2Fmodel",
+        "https://www.modelscope.ai.example.org/models/team/model",
+        "https://www.modelscope.ai/models/team",
+        "https://www.modelscope.ai/models/team/model/files",
+        "https://www.modelscope.ai/models/../model",
     ] {
         assert!(model_id(input).is_err(), "{input}");
     }
@@ -80,6 +86,12 @@ async fn model_id_and_url_share_the_main_revision_and_transfer() -> Result<()> {
     until(&engine, "ready").await?;
     let by_id = command(&engine, json!({"kind":"lookup","repo":model.repo})).await?;
     assert_eq!(by_id["preview"]["webseeds"], by_url["preview"]["webseeds"]);
+    let scope = command(
+        &engine,
+        json!({"kind":"lookup","repo":"https://www.modelscope.ai/models/test/model"}),
+    )
+    .await?;
+    assert_eq!(scope["preview"]["snapshot"], by_id["preview"]["snapshot"]);
     let repeated = command(&engine, start).await?;
     assert_eq!(repeated["added"], first["added"]);
     assert_eq!(repeated["rows"].as_array().unwrap().len(), 1);
@@ -94,16 +106,18 @@ async fn webseed_previews_follow_the_loaded_repository_and_import() -> Result<()
     multi::write_model(source.path(), &model).await?;
     let path = source.path().join("sample.torrent");
     fs::write(&path, torrent.encode()?).await?;
-    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+    let host = origin(source.path(), false).await?;
+    let engine = Engine::new(library.path().into(), host.clone().with_modelscope(&host))?;
 
-    let lookup = json!({"kind":"lookup","repo":"other/model","revision":"main"});
+    let lookup = json!({"kind":"lookup","repo":"https://www.modelscope.ai/models/other/model","revision":"main"});
     let preview = command(&engine, lookup).await?;
     assert_eq!(preview["preview"]["torrent_files"], json!([]));
     assert_eq!(
         preview["preview"]["webseeds"],
         json!([
             {"name":"Hugging Face","url":"https://huggingface.co/other/model/resolve/"},
-            {"name":"HF-Mirror","url":"https://hf-mirror.com/other/model/resolve/"}
+            {"name":"HF-Mirror","url":"https://hf-mirror.com/other/model/resolve/"},
+            {"name":"ModelScope","url":"https://www.modelscope.ai/models/other/model/resolve/"}
         ])
     );
 
@@ -112,7 +126,8 @@ async fn webseed_previews_follow_the_loaded_repository_and_import() -> Result<()
         imported["preview"]["webseeds"],
         json!([
             {"name":"Hugging Face","url":"https://huggingface.co/test/model/resolve/"},
-            {"name":"HF-Mirror","url":"https://hf-mirror.com/test/model/resolve/"}
+            {"name":"HF-Mirror","url":"https://hf-mirror.com/test/model/resolve/"},
+            {"name":"ModelScope","url":"https://www.modelscope.ai/models/test/model/resolve/"}
         ])
     );
     Ok(())

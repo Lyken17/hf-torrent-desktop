@@ -36,7 +36,7 @@ struct NewDownload: View {
                     HStack(alignment: .bottom, spacing: 12) {
                         VStack(alignment: .leading, spacing: 9) {
                             SectionTitle(title: "Model ID or URL")
-                            TextField("owner/model-name or https://huggingface.co/owner/model-name", text: $store.repo)
+                            TextField("owner/model-name or a Hugging Face or ModelScope URL", text: $store.repo)
                                 .textFieldStyle(.roundedBorder).onSubmit { store.lookup() }
                         }
                         VStack(alignment: .leading, spacing: 9) {
@@ -254,8 +254,8 @@ struct NewDownload: View {
     private var modeDescription: String {
         switch store.mode {
         case "hybrid" where !store.hasTorrent:
-            return "Use peers and WebSeeds for matching torrents. Other files download directly from Hugging Face."
-        case "hybrid": return "Connect to peers first, then fetch missing pieces from the WebSeeds in parallel."
+            return "Without a torrent, Hugging Face and ModelScope can share the download when file sizes and SHA-256 digests match."
+        case "hybrid": return "Try peers first, then WebSeeds. ModelScope is used only when file sizes and SHA-256 digests match."
         case "peers" where !store.hasTorrent:
             return "Each missing file needs a matching torrent. Weights come only from peers, with no HTTPS fallback."
         case "peers": return "Download weights from BitTorrent peers only. The transfer waits until a peer is available."

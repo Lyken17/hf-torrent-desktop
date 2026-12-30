@@ -28,10 +28,6 @@ impl Part {
     ) -> Result<(Torrent, Files)> {
         let job = Job {
             snapshot: self.snapshot,
-            mode: match (parent.mode, &self.source) {
-                (Mode::Hybrid, None) => Mode::Http,
-                (mode, _) => mode,
-            },
             ..parent.clone()
         };
         // A peer-only selection can include weights without torrent metadata
@@ -166,9 +162,9 @@ pub async fn download(
     }
 
     let meters: Vec<_> = parts.iter().map(|part| part.progress.clone()).collect();
-    let (prior_http, prior_mirror, prior_bt) = {
+    let (prior_http, prior_mirror, prior_scope, prior_bt) = {
         let p = progress.lock().unwrap();
-        (p.http, p.hf_mirror, p.bt)
+        (p.http, p.hf_mirror, p.modelscope, p.bt)
     };
     // Keep just one active swarm (one tracker list) alongside the direct
     // download. Dropping this future on pause cancels both paths.
@@ -209,6 +205,7 @@ pub async fn download(
             p.reused = 0;
             p.http = prior_http;
             p.hf_mirror = prior_mirror;
+            p.modelscope = prior_scope;
             p.bt = prior_bt;
             p.peers = 0;
             p.trackers.clear();
@@ -219,6 +216,7 @@ pub async fn download(
                 p.reused += part.reused;
                 p.http += part.http;
                 p.hf_mirror += part.hf_mirror;
+                p.modelscope += part.modelscope;
                 p.bt += part.bt;
                 p.peers += part.peers;
                 p.trackers.extend_from_slice(&part.trackers);

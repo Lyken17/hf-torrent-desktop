@@ -66,6 +66,7 @@ pub struct Receipt {
     reused_bytes: u64,
     http_bytes: u64,
     hf_mirror_bytes: u64,
+    modelscope_bytes: u64,
     bt_bytes: u64,
     port: Option<u16>,
 }
@@ -82,6 +83,7 @@ impl Receipt {
             reused_bytes: p.reused,
             http_bytes: p.http,
             hf_mirror_bytes: p.hf_mirror,
+            modelscope_bytes: p.modelscope,
             bt_bytes: p.bt,
             port: None,
         })

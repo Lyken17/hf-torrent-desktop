@@ -8,6 +8,7 @@ use tokio::fs;
 
 mod cache;
 mod foreground;
+mod modelscope;
 mod multi;
 mod trackers;
 mod transfers;
@@ -183,9 +184,10 @@ async fn opt_webseed() -> Result<()> {
     let stats = wait_download(&swarm, 600).await?;
     assert_eq!(stats.bt, 0);
     println!(
-        "Hugging Face {}, HF-Mirror {}, BT {}",
-        stats.http - stats.hf_mirror,
+        "Hugging Face {}, HF-Mirror {}, ModelScope {}, BT {}",
+        stats.http - stats.hf_mirror - stats.modelscope,
         stats.hf_mirror,
+        stats.modelscope,
         stats.bt
     );
     assert_eq!(stats.http, model.total());
@@ -219,9 +221,22 @@ async fn range_origin(
                 let mut line = String::new();
                 buf.read_line(&mut line).await.unwrap();
                 let target = line.split(' ').nth(1).unwrap();
-                let path = if target.starts_with("/api/models/") {
+                let path = if target.starts_with("/api/v1/models/") {
+                    assert_eq!(
+                        target,
+                        "/api/v1/models/test/model/repo/files?Recursive=true&Revision=master"
+                    );
+                    fs::write(base.join("scope-hit"), b"").await.unwrap();
+                    base.join("modelscope.json")
+                } else if target.starts_with("/api/models/") {
                     base.join("model.json")
                 } else {
+                    if target.starts_with("/models/") {
+                        assert!(target.starts_with(&format!(
+                            "/models/test/model/resolve/{}/weights/",
+                            "b".repeat(40)
+                        )));
+                    }
                     base.join("weights")
                         .join(target.rsplit('/').next().unwrap())
                 };
@@ -332,18 +347,15 @@ async fn direct_resume_and_invalid_source() -> Result<()> {
         &fs::read(source.path().join(&model.files[0].path)).await?[..22],
     )
     .await?;
+    let first_byte = async |hub: &Hub| {
+        let file = &model.files[0];
+        let url = hub.webseed_url(Site::HuggingFace, &model, file, &Default::default())?;
+        hub.range(&url, file.size, 0..=0, |_| {}).await
+    };
     let bad = origin(source.path(), true).await?;
-    assert!(
-        bad.range(Site::HuggingFace, &model, &model.files[0], 0..=0, |_| {})
-            .await
-            .is_err()
-    );
+    assert!(first_byte(&bad).await.is_err());
     let hub = origin(source.path(), false).await?;
-    assert_eq!(
-        hub.range(Site::HuggingFace, &model, &model.files[0], 0..=0, |_| {})
-            .await?,
-        vec![1]
-    );
+    assert_eq!(first_byte(&hub).await?, vec![1]);
     timeout(
         Duration::from_secs(3),
         hub.download(&model, dir.path(), |_, _| {}),
