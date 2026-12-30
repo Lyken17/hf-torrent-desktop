@@ -32,6 +32,18 @@ librqbit-tracker-comms = { path = "vendor/tracker-comms" }
 
 [profile.dev]
 debug = 1
+# Keep debug symbols separately so the executable has no local object-file map.
+split-debuginfo = "packed"
+strip = "debuginfo"
+
+# These dependencies compile C code outside rustc's path remapping. aws-lc-sys enables
+# its own source prefix mapping at optimization level 3.
+[profile.dev.package.aws-lc-sys]
+opt-level = 3
+debug = false
+
+[profile.dev.package.network-interface]
+debug = false
 
 [profile.release]
 strip = "debuginfo"

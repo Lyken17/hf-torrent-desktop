@@ -1,11 +1,12 @@
-#!/bin/sh
+#!/usr/bin/env bash
+# Dash discards Cargo variables containing hyphens, including CARGO_BIN_EXE_hf-torrent.
 set -eu
 
 # Cargo runs rustc in each crate's own directory. Resolve the checkout from this script.
 root=$(CDPATH='' cd -P "${0%/*}/.." && pwd)
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
 
-# On macOS, /bin/sh clears Cargo's DYLD settings. rust-objcopy needs the toolchain's LLVM.
+# On macOS, the system shell clears Cargo's DYLD settings. rust-objcopy needs LLVM.
 libdir=${1%/*}/../lib
 if [ -f "$libdir/libLLVM.dylib" ]; then
     export DYLD_LIBRARY_PATH="$libdir${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
