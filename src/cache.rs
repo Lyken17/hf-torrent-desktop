@@ -15,7 +15,7 @@ use tokio::{io::AsyncReadExt, time::sleep};
 
 use crate::{
     engine::{next_id, save_atomic},
-    hub::{Hub, ModelScope, Site, Snapshot, Weight, valid_hex, validate_path},
+    hub::{Hub, Snapshot, Weight, valid_hex, validate_path},
     job::{Job, Meter, Mode, Phase, check_dir},
     storage::Files,
 };
@@ -251,7 +251,6 @@ async fn resume_prefix(
 async fn download(
     job: &Job,
     hub: &Hub,
-    scope: &ModelScope,
     spec: &Weight,
     blob: &Path,
     progress: &Meter,
@@ -267,24 +266,12 @@ async fn download(
     let resumed = incoming.try_exists()?;
     for attempt in 0..=1 {
         progress.lock().unwrap().phase = Phase::Downloading;
-        let update = |n, site, received| {
+        hub.download_file(&job.snapshot, spec, &incoming, |n, received| {
             let mut p = progress.lock().unwrap();
             p.transferred = done + n;
             p.http += received;
-            if site == Site::ModelScope {
-                p.modelscope += received;
-            }
-        };
-        let paired = attempt == 0 && scope.contains_key(&spec.path);
-        if paired {
-            hub.download_matched(&job.snapshot, spec, &incoming, scope, update)
-                .await?;
-        } else {
-            hub.download_file(&job.snapshot, spec, &incoming, |n, received| {
-                update(n, Site::HuggingFace, received)
-            })
-            .await?;
-        }
+        })
+        .await?;
         progress.lock().unwrap().phase = Phase::CheckingCache;
         if matches(&incoming, spec).await? {
             fs::rename(incoming, blob)?;
@@ -294,7 +281,7 @@ async fn download(
             &incoming,
             blob.with_extension(format!("failed-{}", next_id())),
         )?;
-        if (!resumed && !paired) || attempt > 0 {
+        if !resumed || attempt > 0 {
             break;
         }
     }
@@ -321,13 +308,7 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub async fn prepare(
-        job: &Job,
-        hub: &Hub,
-        progress: &Meter,
-        cache_only: bool,
-        direct: bool,
-    ) -> Result<Self> {
+    pub async fn prepare(job: &Job, hub: &Hub, progress: &Meter, cache_only: bool) -> Result<Self> {
         let blobs = job.dir.join("blobs");
         let lock_root = job
             .dir
@@ -355,8 +336,7 @@ impl Cache {
         let mut seen = HashSet::new();
         let mut order: Vec<_> = job.snapshot.files.iter().enumerate().collect();
         // A torrent may need several locks concurrently. Always acquire them in digest order.
-        let scope = tokio::sync::OnceCell::new();
-        if !direct {
+        if job.mode != Mode::Http {
             order.sort_by_key(|(_, f)| &f.sha256);
         } else {
             // Show local savings immediately, even if a missing file sorts first.
@@ -395,20 +375,11 @@ impl Cache {
                     "Missing or corrupt cached weight {}. Run download first.",
                     spec.path
                 );
-            } else if direct {
+            } else if job.mode == Mode::Http {
                 if !incoming.try_exists()? {
                     resume_prefix(&legacy, &job.snapshot.commit, spec, &incoming, None).await?;
                 }
-                let matches = scope
-                    .get_or_init(|| async {
-                        if job.mode == Mode::Hybrid {
-                            hub.modelscope(&job.snapshot).await
-                        } else {
-                            ModelScope::new()
-                        }
-                    })
-                    .await;
-                download(job, hub, matches, spec, blob, progress, done).await?;
+                download(job, hub, spec, blob, progress, done).await?;
             } else {
                 if !partial.try_exists()? && !partial.is_symlink() {
                     resume_prefix(

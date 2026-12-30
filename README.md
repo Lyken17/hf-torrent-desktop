@@ -1,14 +1,14 @@
 # HF Torrent _(hf-torrent)_
 
-![HF Torrent assembles pieces from BitTorrent peers, Hugging Face, HF-Mirror and ModelScope, then verifies the weight file.](resources/hf-torrent.svg)
+![HF Torrent assembles pieces from BitTorrent peers, Hugging Face and HF-Mirror, then verifies the weight file.](resources/hf-torrent.svg)
 
 Download model weights from Hugging Face and share them over BitTorrent.
 
 Say you have a model on your Mac and need it on a Linux server. Leave the Mac seeding,
 copy the small `.torrent` file to the server and open it with `hf-torrent`. The server can
-get pieces from your Mac, other peers, [Hugging Face](https://huggingface.co/),
-[HF-Mirror](https://hf-mirror.com/) and [ModelScope](https://www.modelscope.ai/).
-With no peers online, the HTTP WebSeeds can supply the whole file.
+get pieces from your Mac, other peers and two HTTP WebSeeds,
+[Hugging Face](https://huggingface.co/) and [HF-Mirror](https://hf-mirror.com/).
+With no peers online, the WebSeeds can supply the whole file.
 
 ## Table of Contents
 
@@ -106,17 +106,16 @@ with its own swarm.
 
 ### Download other models
 
-Enter a model ID or paste its Hugging Face or ModelScope page URL. For example,
-`Qwen/Qwen3-ASR-0.6B`, its [Hugging Face page](https://huggingface.co/Qwen/Qwen3-ASR-0.6B)
-and its [ModelScope page](https://www.modelscope.ai/models/Qwen/Qwen3-ASR-0.6B) all use the
-same Hugging Face repository and cache. The model must be public on Hugging Face.
+Enter a model ID or paste its Hugging Face page URL. For example, `Qwen/Qwen3-ASR-0.6B`
+and its [Hugging Face page](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) use the same cache.
+The model must be public on Hugging Face.
 
 **Revision** defaults to `main` when you change models or leave it blank. To pin another
 revision, enter a Hugging Face branch, tag or full commit. Click **Load Files** to select
 the weights. The CLI accepts the same inputs.
 
 ```sh
-hf-torrent list https://www.modelscope.ai/models/Qwen/Qwen3-ASR-0.6B
+hf-torrent list https://huggingface.co/Qwen/Qwen3-ASR-0.6B
 ```
 
 ### Try a small download
@@ -192,19 +191,13 @@ Ctrl+C exits with 130 and SIGTERM with 143. To resume, repeat the command with t
 
 | Mode | CLI flag | Where the weights come from |
 | --- | --- | --- |
-| Hybrid (default) | `--mode hybrid` | Peers get a head start. Hugging Face, HF-Mirror and matching ModelScope files fill gaps. |
+| Hybrid (default) | `--mode hybrid` | Peers get a head start. Both WebSeeds can fill gaps. Files without a matching torrent come directly from Hugging Face. |
 | HTTPS | `--mode https` | Hugging Face only. Use this to make the first torrent for a selection. |
 | BitTorrent Only | `--mode peers` | Peers supply all missing data. Each missing file needs a matching torrent and a reachable seeder. |
 
-In **Hybrid**, the app lists candidate WebSeeds under **Download Mode**. For a model
-with an `owner/name` ID, HF Torrent checks the same repository on ModelScope at download
-time. It uses a file only if its path, size and SHA-256 match the selected Hugging Face
-revision. Without a torrent, Hugging Face and ModelScope can download different ranges
-of a matching file in parallel. If there’s no match, Hugging Face supplies the file.
-HTTPS and BitTorrent Only skip ModelScope.
-
-Open a transfer to see the peer and HTTP totals. **HTTP sources** shows each site's share.
-In the CLI's JSON output, `http_bytes` includes `hf_mirror_bytes` and `modelscope_bytes`.
+In the app, **Hybrid** lists both WebSeed URLs under **Download Mode**. Open a transfer
+to see how many bytes came from peers and how many came over HTTP. **HTTP sources** breaks
+the HTTP total down by site.
 
 <details>
 <summary>How HF Torrent finds a torrent and fills in missing pieces</summary>
@@ -215,19 +208,17 @@ Repository, commit, paths and sizes must match. The app uses one swarm at a time
 progress in one transfer. There is no public torrent index. If **BitTorrent Only** reports a
 missing torrent, import a matching one or choose **Enable WebSeed** to switch to Hybrid.
 
-Hybrid rotates torrent pieces across available WebSeeds. If a request fails, a range is
-wrong or a piece fails verification, the client tries another source and gives it priority
-over the failed site for 30 seconds. Each site sees the paths requested from it. Retries and
-overlapping requests can bring the total above the file size. The app resets traffic
-counters on restart.
+Hybrid alternates pieces between the two sites at the pinned commit. If a request fails, a
+range is wrong or a piece fails verification, the client retries on the other site and sends
+new requests there for 30 seconds. Each site sees the paths requested from it. The Hugging
+Face count includes direct HTTPS traffic. Retries and overlapping requests can bring the
+total above the file size. The app resets traffic counters on restart.
 
 HF Torrent uses its own BitTorrent v1 multi-file layout with 4 MiB pieces. A piece can span
 two files. After verification, the client seeds the combined selection if seeding is enabled.
-Exports list Hugging Face and HF-Mirror in the [BEP 19](https://www.bittorrent.org/beps/bep_0019.html)
-`url-list`. Those URLs use the Hugging Face commit. ModelScope has its own commit history,
-so HF Torrent checks its `master` file list and pins each matching file to its ModelScope
-revision. This works with older torrents and preserves the info hash. Arbitrary torrents
-and magnet links are unsupported.
+Exports list both WebSeeds in the [BEP 19](https://www.bittorrent.org/beps/bep_0019.html)
+`url-list`. Older single-source torrents also use both sites. Changing the WebSeeds preserves
+the info hash. Arbitrary torrents and magnet links are unsupported.
 
 </details>
 
@@ -362,16 +353,10 @@ npm install --prefix target/hf-cli-interop webtorrent@3.0.21
 node tests/webtorrent.mjs
 ```
 
-To check ModelScope, compare the same 4 MiB range of a Qwen weight on both sites.
-
-```sh
-cargo test --release --locked qwen_asr_modelscope -- --ignored --nocapture
-```
-
 Run the OPT tests in order. `opt_http` downloads about 250 MB into `target/opt-125m/`.
 `opt_reuse` adds about 250 MB of Flax weights under `target/opt-125m/cache/`.
 `opt_multi_hybrid` uses both files with a local seed and two local WebSeeds.
-`opt_webseed` fetches a full copy from public WebSeeds and reports each site's
+`opt_webseed` fetches a full copy from the two public WebSeeds and reports each site's
 contribution. `opt_hybrid` mixes public WebSeeds with peer traffic. The tracker list
 test reads the upstream list. All BitTorrent peers stay on loopback.
 

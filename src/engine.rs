@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use crate::{
-    hub::{Hub, Snapshot, WebSeedInfo},
+    hub::{Hub, Snapshot, WebSeedInfo, webseeds},
     job::{Job, Meter, Mode, Phase, SeedTime, read_torrent},
     metainfo::Torrent,
     settings::{ImportPreview, SETTINGS_FILE, Settings},
@@ -114,7 +114,7 @@ impl Preview {
         }
         Ok(Self {
             id: next_id(),
-            webseeds: hub.preview_seeds(&snapshot.repo),
+            webseeds: webseeds(&snapshot.repo).collect(),
             snapshot,
             locked: false,
             revision: Some(revision.to_owned()),
@@ -129,7 +129,7 @@ impl Preview {
         let paths = snapshot.files.iter().map(|f| f.path.clone()).collect();
         Ok(Self {
             id: next_id(),
-            webseeds: hub.preview_seeds(&snapshot.repo),
+            webseeds: webseeds(&snapshot.repo).collect(),
             snapshot,
             locked: true,
             revision: None,
@@ -358,7 +358,6 @@ impl Actor {
             }
             p.http = prior.http;
             p.hf_mirror = prior.hf_mirror;
-            p.modelscope = prior.modelscope;
             p.bt = prior.bt;
             p.uploaded = prior.uploaded;
             p.seed_time = prior.seed_time;

@@ -2,7 +2,7 @@ use super::*;
 use crate::foreground::{Fetch, Request, Settings, read_torrent};
 use std::net::{Ipv4Addr, SocketAddrV4};
 
-pub(super) fn request(snapshot: &Snapshot, root: &Path, fetch: Fetch) -> Request {
+fn request(snapshot: &Snapshot, root: &Path, fetch: Fetch) -> Request {
     Request {
         snapshot: snapshot.clone(),
         revision: Some("main".into()),
@@ -51,7 +51,6 @@ async fn foreground_resume_export_seed_and_receive() -> Result<()> {
         initial.torrent().trackers().collect::<Vec<_>>(),
         ["http://127.0.0.1:1/announce"]
     );
-    let hub = hub.clone().with_modelscope(&hub);
     let mut other = request(&model, root.path(), Fetch::Local);
     other.settings.trackers.clear();
     let other = other.run(&hub, &Meter::default()).await?;
@@ -93,7 +92,6 @@ async fn foreground_resume_export_seed_and_receive() -> Result<()> {
         );
     }
     timeout(Duration::from_secs(5), sender).await???;
-    assert!(!source.path().join("scope-hit").exists());
     let state = meter.lock().unwrap();
     assert!(state.seed_time.expired && state.port.is_none());
     assert!(state.uploaded >= model.total());

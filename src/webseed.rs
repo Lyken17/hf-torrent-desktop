@@ -2,7 +2,6 @@
 //! HTTP worker. rqbit selects and verifies pieces for both sources and is the only
 //! writer. No second downloader races the torrent client for the same files.
 use std::{
-    collections::HashMap,
     io::SeekFrom,
     net::SocketAddr,
     sync::{
@@ -23,7 +22,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    hub::{Hub, ModelScope, Site, Snapshot},
+    hub::{Hub, Site, Snapshot},
     metainfo::{PIECE, Torrent},
     storage::Files,
 };
@@ -33,7 +32,6 @@ pub struct Counters {
     pub delivered: AtomicU64,
     pub hugging_face: AtomicU64,
     pub hf_mirror: AtomicU64,
-    pub modelscope: AtomicU64,
     pub live: AtomicU32,
     pub error: Mutex<Option<String>>,
 }
@@ -46,8 +44,8 @@ type SharedPiece = Arc<OnceCell<Vec<u8>>>;
 #[derive(Default)]
 struct State {
     pieces: Vec<(usize, SharedPiece)>,
-    next: usize,
-    failed: HashMap<Site, Instant>,
+    next: Site,
+    failed: Option<(Site, Instant)>,
 }
 
 impl State {
@@ -69,33 +67,20 @@ impl State {
         slot
     }
 
-    fn order(&mut self, mirror: bool, scope: bool) -> Vec<Site> {
-        let mut sites = vec![Site::HuggingFace];
-        if mirror {
-            sites.push(Site::HfMirror);
+    fn select(&mut self) -> Site {
+        if let Some((site, until)) = self.failed
+            && Instant::now() < until
+        {
+            return site.other();
         }
-        if scope {
-            sites.push(Site::ModelScope);
-        }
-        let now = Instant::now();
-        self.failed.retain(|_, until| *until > now);
-        sites.sort_by_key(|site| self.failed.get(site).copied());
-        // Rotate healthy sites. Keep cooling sites as last resorts.
-        let count = sites
-            .iter()
-            .take_while(|s| !self.failed.contains_key(s))
-            .count();
-        if count > 0 {
-            sites[..count].rotate_left(self.next % count);
-            self.next = (self.next + 1) % count;
-        }
-        sites
+        let site = self.next;
+        self.next = site.other();
+        site
     }
 }
 
 pub struct WebSeed {
     hub: Hub,
-    scope: OnceCell<ModelScope>,
     snapshot: Snapshot,
     files: Files,
     torrent: Torrent,
@@ -115,7 +100,6 @@ impl WebSeed {
     ) -> Self {
         Self {
             hub: hub.clone(),
-            scope: OnceCell::new(),
             snapshot: snapshot.clone(),
             files: files.clone(),
             torrent: torrent.clone(),
@@ -123,32 +107,6 @@ impl WebSeed {
             counters,
             state: Mutex::default(),
         }
-    }
-
-    pub fn origins(&self) -> usize {
-        1 + usize::from(self.hub.has_mirror())
-            + usize::from(self.hub.has_modelscope(&self.snapshot.repo))
-    }
-
-    // A boundary piece may need ranges from more than one weight. Local
-    // blobs can be read even when they are absent on ModelScope.
-    fn scope_covers(&self, index: usize, scope: &ModelScope) -> bool {
-        if scope.is_empty() {
-            return false;
-        }
-        let start = (index * PIECE) as u64;
-        let end = start + PIECE as u64;
-        let mut base = 0;
-        for (file, entry) in self.snapshot.files.iter().zip(&self.files.entries) {
-            if base >= end {
-                break;
-            }
-            base += file.size;
-            if base > start && !entry.read_only && !scope.contains_key(&file.path) {
-                return false;
-            }
-        }
-        true
     }
 
     pub async fn listen(
@@ -177,7 +135,7 @@ impl WebSeed {
     }
 
     // A v1 piece may span files. Range coordinates always refer to one file.
-    async fn piece(&self, index: usize, site: Site, scope: &ModelScope) -> Result<Vec<u8>> {
+    async fn piece(&self, index: usize, site: Site) -> Result<Vec<u8>> {
         ensure!(
             index < self.torrent.info.pieces.len() / 20,
             "Invalid piece index"
@@ -201,14 +159,18 @@ impl WebSeed {
                     let counter = match site {
                         Site::HuggingFace => &self.counters.hugging_face,
                         Site::HfMirror => &self.counters.hf_mirror,
-                        Site::ModelScope => &self.counters.modelscope,
                     };
-                    let url = self.hub.webseed_url(site, &self.snapshot, file, scope)?;
                     let bytes = self
                         .hub
-                        .range(&url, file.size, offset..=offset + len - 1, |received| {
-                            counter.fetch_add(received, Ordering::Relaxed);
-                        })
+                        .range(
+                            site,
+                            &self.snapshot,
+                            file,
+                            offset..=offset + len - 1,
+                            |received| {
+                                counter.fetch_add(received, Ordering::Relaxed);
+                            },
+                        )
                         .await?;
                     data.extend_from_slice(&bytes);
                 }
@@ -225,28 +187,30 @@ impl WebSeed {
         Ok(data)
     }
 
-    async fn fetch(&self, index: usize, scope: &ModelScope) -> Result<Vec<u8>> {
-        let sites = self
-            .state
-            .lock()
-            .unwrap()
-            .order(self.hub.has_mirror(), self.scope_covers(index, scope));
+    async fn fetch(&self, index: usize) -> Result<Vec<u8>> {
+        let dual = self.hub.has_mirror();
+        let mut site = if dual {
+            self.state.lock().unwrap().select()
+        } else {
+            Site::HuggingFace
+        };
         for attempt in 0..3 {
-            let site = sites[attempt % sites.len()];
-            match self.piece(index, site, scope).await {
+            match self.piece(index, site).await {
                 Ok(data) => {
                     *self.counters.error.lock().unwrap() = None;
                     return Ok(data);
                 }
                 Err(error) => {
                     let error = error.context(format!("WebSeed {}", site.base()));
-                    self.state
-                        .lock()
-                        .unwrap()
-                        .failed
-                        .insert(site, Instant::now() + Duration::from_secs(30));
-                    if attempt + 1 < sites.len() {
-                        continue;
+                    if dual {
+                        self.state.lock().unwrap().failed =
+                            Some((site, Instant::now() + Duration::from_secs(30)));
+                        site = site.other();
+                        // Retry the entire piece immediately, including when
+                        // the first source returned a bad range or piece hash.
+                        if attempt == 0 {
+                            continue;
+                        }
                     }
                     *self.counters.error.lock().unwrap() = Some(format!("{error:#}"));
                     if attempt == 2 {
@@ -287,12 +251,7 @@ impl WebSeed {
         socket.write_u32((1 + bits.len()) as u32).await?;
         socket.write_u8(5).await?; // bitfield
         socket.write_all(&bits).await?;
-        // Let peers connect immediately while all workers share one metadata lookup.
-        let (_, scope) = tokio::join!(
-            sleep(delay),
-            self.scope
-                .get_or_init(|| self.hub.modelscope(&self.snapshot))
-        );
+        sleep(delay).await; // give actual peers first choice
         socket.write_all(&[0, 0, 0, 1, 1]).await?; // unchoke
 
         let mut cached: Option<(usize, SharedPiece)> = None;
@@ -314,7 +273,7 @@ impl WebSeed {
             cached.take_if(|(previous, _)| *previous != index);
             let (_, slot) =
                 cached.get_or_insert_with(|| (index, self.state.lock().unwrap().slot(index)));
-            let piece = slot.get_or_try_init(|| self.fetch(index, scope)).await?;
+            let piece = slot.get_or_try_init(|| self.fetch(index)).await?;
             let block = piece
                 .get(offset..offset + len)
                 .context("Block extends beyond the piece")?;

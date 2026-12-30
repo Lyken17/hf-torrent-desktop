@@ -51,7 +51,7 @@ pub enum Command {
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum DownloadMode {
-    /// Use peers and WebSeeds. Without a torrent, use the Hub and matching ModelScope files.
+    /// Use peers and WebSeeds when a torrent matches, otherwise direct HTTPS.
     Hybrid,
     /// Fetch weights directly from Hugging Face.
     #[value(alias = "http")]
@@ -72,7 +72,7 @@ impl From<DownloadMode> for Mode {
 
 #[derive(Args)]
 pub struct Selection {
-    /// Model ID, Hugging Face or ModelScope page URL, or a local .torrent file.
+    /// Public model ID, Hugging Face page URL, or a local .torrent file.
     pub source: String,
     /// Exact repository-relative filenames. Omit to select all weights.
     #[arg(conflicts_with = "include")]

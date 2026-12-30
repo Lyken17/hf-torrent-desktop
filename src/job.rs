@@ -80,7 +80,6 @@ pub struct Progress {
     pub reused: u64,
     pub http: u64,
     pub hf_mirror: u64,
-    pub modelscope: u64,
     pub bt: u64,
     pub uploaded: u64,
     pub peers: u32,
@@ -311,10 +310,8 @@ impl Job {
             peer: self.peer,
         };
         let exists = !self.shared && final_dir.try_exists()?;
-        let direct = self.mode == Mode::Http
-            || (self.mode == Mode::Hybrid && self.auto_sources && candidate.is_none());
         let cache = if self.shared {
-            Some(Cache::prepare(self, hub, progress, cache_only, direct).await?)
+            Some(Cache::prepare(self, hub, progress, cache_only).await?)
         } else {
             None
         };
@@ -340,7 +337,7 @@ impl Job {
             Files::in_dir(&self.snapshot, &incoming, false)
         };
 
-        if !direct && !exists && !cache_only {
+        if self.mode != Mode::Http && !exists && !cache_only {
             let torrent = candidate.as_mut().context("Missing torrent metadata")?;
             torrent.matches(&self.snapshot)?;
             torrent.replace_trackers(settings.borrow_and_update().trackers.clone());
@@ -352,9 +349,9 @@ impl Job {
                 };
                 let mut swarm =
                     Swarm::open(hub, &self.snapshot, torrent, &files, role, net).await?;
-                let (prior_http, prior_mirror, prior_scope, prior_bt) = {
+                let (prior_http, prior_mirror, prior_bt) = {
                     let p = progress.lock().unwrap();
-                    (p.http, p.hf_mirror, p.modelscope, p.bt)
+                    (p.http, p.hf_mirror, p.bt)
                 };
                 let mut last_progress = Instant::now();
                 let mut last = 0;
@@ -391,7 +388,6 @@ impl Job {
                         }
                         p.http = prior_http + stats.http;
                         p.hf_mirror = prior_mirror + stats.hf_mirror;
-                        p.modelscope = prior_scope + stats.modelscope;
                         p.bt = prior_bt + stats.bt;
                         p.peers = stats.peers;
                         p.trackers = swarm.trackers();
@@ -399,7 +395,7 @@ impl Job {
                             (role == Role::Peers
                                 && stats.peers == 0
                                 && last_progress.elapsed() > Duration::from_secs(5))
-                            .then(|| "Waiting for a seeder. Hybrid mode can fetch missing pieces from HTTP WebSeeds.".into())
+                            .then(|| "Waiting for a seeder. Hybrid mode can fetch missing pieces from Hugging Face and HF-Mirror.".into())
                         });
                     }
                     if stats.finished {
