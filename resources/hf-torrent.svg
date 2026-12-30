@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="288" viewBox="0 0 1200 288"
+     role="img" aria-labelledby="title desc">
+  <title id="title">HF Torrent in Hybrid mode</title>
+  <desc id="desc">BitTorrent peers, Hugging Face and HF-Mirror supply pieces of one weight file. HF Torrent checks the file against its SHA-256 digest.</desc>
+  <defs>
+    <linearGradient id="panel" x2="1" y2=".5">
+      <stop stop-color="#0b2032"/>
+      <stop offset="1" stop-color="#082c31"/>
+    </linearGradient>
+    <linearGradient id="tile" x1=".3" y1="0" x2=".7" y2="1">
+      <stop stop-color="#063d6b"/>
+      <stop offset="1" stop-color="#08c2a8"/>
+    </linearGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1" fill="#9dd6dc" opacity=".16"/>
+    </pattern>
+    <g id="globe" fill="none" stroke="currentColor" stroke-width="2.2">
+      <circle r="15"/>
+      <ellipse rx="6.5" ry="15"/>
+      <path d="M-15 0h30"/>
+    </g>
+  </defs>
+  <rect width="1200" height="288" rx="22" fill="url(#panel)"/>
+  <rect width="1200" height="288" rx="22" fill="url(#dots)"/>
+  <g font-family="system-ui, sans-serif" fill="#f4fcff" font-size="24" font-weight="500">
+    <g fill="none" stroke="#67c4ff" stroke-width="2.5" stroke-linejoin="round">
+      <path d="M56 81l14-24 14 24Z"/>
+      <g fill="#0b2032"><circle cx="56" cy="81" r="5"/><circle cx="70" cy="57" r="5"/><circle cx="84" cy="81" r="5"/></g>
+    </g>
+    <use href="#globe" x="70" y="144" color="#50e2c5"/>
+    <use href="#globe" x="70" y="216" color="#f5bf70"/>
+    <text x="108" y="80">BitTorrent peers</text>
+    <text x="108" y="152">Hugging Face</text>
+    <text x="108" y="224">HF-Mirror</text>
+    <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path stroke="#67c4ff" d="M337 72h64l48 48h56"/>
+      <path stroke="#50e2c5" d="M337 144h168"/>
+      <path stroke="#f5bf70" d="M337 216h64l48-48h56"/>
+      <path stroke="#91eddf" d="M671 144h90m-12-12 12 12-12 12"/>
+    </g>
+    <circle cx="401" cy="72" r="6" fill="#67c4ff"/>
+    <circle cx="461" cy="144" r="6" fill="#50e2c5"/>
+    <circle cx="401" cy="216" r="6" fill="#f5bf70"/>
+    <!-- The native app mark, drawn at the same coordinates as scripts/Icon.swift. -->
+    <g transform="translate(513 197) scale(.146 -.146)">
+      <rect x="100" y="100" width="824" height="824" rx="190" fill="url(#tile)" stroke="#97fff1" stroke-opacity=".5" stroke-width="6"/>
+      <path d="M270 500V345l242-122 242 122v155" stroke="#94ffe3" stroke-width="45" fill="none" stroke-linejoin="round"/>
+      <g fill="#94ffe3"><circle cx="270" cy="506" r="59"/><circle cx="754" cy="506" r="59"/><circle cx="512" cy="236" r="59"/></g>
+      <path d="M512 763V427M387 530l125-125 125 125" fill="none" stroke="white" stroke-width="85" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text x="588" y="228" text-anchor="middle" font-size="34" font-weight="700" letter-spacing="-.8">HF Torrent</text>
+    <rect x="788" y="56" width="366" height="176" rx="20" fill="#0c353c" stroke="#427076" stroke-width="1.5"/>
+    <path d="M818 87h16l8 8v21h-24Zm15 0v9h9" stroke="#b1d5db" stroke-width="2" fill="none" stroke-linejoin="round"/>
+    <text x="857" y="109" font-size="23">pytorch_model.bin</text>
+    <g stroke-width="20" stroke-dasharray="19 7">
+      <path stroke="#67c4ff" d="M818 144h71 M948 144h45 M1104 144h19"/>
+      <path stroke="#50e2c5" d="M896 144h45 M1026 144h45"/>
+      <path stroke="#f5bf70" d="M1000 144h19 M1078 144h19"/>
+    </g>
+    <circle cx="830" cy="191" r="13" fill="#50e2c5"/>
+    <path d="m824 191 4 4 8-9" stroke="#093539" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="857" y="199" font-size="22" fill="#b6f9ea">SHA-256 verified</text>
+  </g>
+</svg>
