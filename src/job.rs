@@ -134,7 +134,7 @@ pub async fn read_torrent(path: &Path) -> Result<Torrent> {
     Torrent::parse(&read_torrent_bytes(path).await?)
 }
 
-async fn save_export(path: &Path, torrent: &Torrent) -> Result<()> {
+pub(crate) async fn save_export(path: &Path, torrent: &Torrent) -> Result<()> {
     let bytes = torrent.encode()?;
     if path.try_exists()? {
         let previous = read_torrent_bytes(path).await?;
@@ -298,10 +298,10 @@ impl Job {
     pub(crate) async fn download(
         &self,
         hub: &Hub,
-        library: &Path,
         progress: &Meter,
         mut settings: watch::Receiver<Arc<Settings>>,
-        candidate: Option<Torrent>,
+        mut candidate: Option<Torrent>,
+        cache_only: bool,
     ) -> Result<(Torrent, Files)> {
         let final_dir = self.weights_dir();
         let incoming = self.dir.join(".partial");
@@ -309,11 +309,7 @@ impl Job {
             public: self.public,
             peer: self.peer,
         };
-        let mut source = None;
         let exists = !self.shared && final_dir.try_exists()?;
-        // A peer-only selection may include files without torrent metadata
-        // if all of those files are already available and verified locally.
-        let cache_only = self.auto_sources && self.mode == Mode::Peers && candidate.is_none();
         let cache = if self.shared {
             Some(Cache::prepare(self, hub, progress, cache_only).await?)
         } else {
@@ -342,10 +338,7 @@ impl Job {
         };
 
         if self.mode != Mode::Http && !exists && !cache_only {
-            let mut torrent = match candidate {
-                Some(torrent) => torrent,
-                None => read_torrent(&self.source_file(library)).await?,
-            };
+            let torrent = candidate.as_mut().context("Missing torrent metadata")?;
             torrent.matches(&self.snapshot)?;
             torrent.replace_trackers(settings.borrow_and_update().trackers.clone());
             if files.entries.iter().any(|f| !f.read_only) {
@@ -355,7 +348,7 @@ impl Job {
                     Role::Peers
                 };
                 let mut swarm =
-                    Swarm::open(hub, &self.snapshot, &torrent, &files, role, net).await?;
+                    Swarm::open(hub, &self.snapshot, torrent, &files, role, net).await?;
                 let (prior_http, prior_mirror, prior_bt) = {
                     let p = progress.lock().unwrap();
                     (p.http, p.hf_mirror, p.bt)
@@ -365,7 +358,7 @@ impl Job {
                 loop {
                     if settings.has_changed().unwrap_or(false) {
                         torrent.replace_trackers(settings.borrow_and_update().trackers.clone());
-                        swarm.update_trackers(&torrent)?;
+                        swarm.update_trackers(torrent)?;
                     }
                     let stats = swarm.stats()?;
                     if stats.checking || stats.done != last {
@@ -402,7 +395,7 @@ impl Job {
                             (role == Role::Peers
                                 && stats.peers == 0
                                 && last_progress.elapsed() > Duration::from_secs(5))
-                            .then(|| "Waiting for a seeder. Choose Enable WebSeed to download missing pieces from Hugging Face and HF-Mirror.".into())
+                            .then(|| "Waiting for a seeder. Hybrid mode can fetch missing pieces from Hugging Face and HF-Mirror.".into())
                         });
                     }
                     if stats.finished {
@@ -411,7 +404,6 @@ impl Job {
                     sleep(Duration::from_millis(200)).await;
                 }
             }
-            source = Some(torrent);
         }
         {
             let mut p = progress.lock().unwrap();
@@ -441,7 +433,7 @@ impl Job {
                 return Err(error);
             }
         };
-        if let Some(source) = source {
+        if let Some(source) = candidate {
             ensure!(
                 torrent.hash()? == source.hash()?,
                 "The downloaded weights do not match the source torrent"
@@ -470,12 +462,18 @@ impl Job {
                 self.shared && self.mode != Mode::Http,
                 "Invalid automatic torrent selection"
             );
-            crate::sources::download(self, hub, library, &progress, settings.clone()).await?
+            crate::sources::download(self, hub, Some(library), &progress, settings.clone()).await?
         } else {
-            self.download(hub, library, &progress, settings.clone(), None)
+            let source =
+                if self.mode == Mode::Http || (!self.shared && self.weights_dir().try_exists()?) {
+                    None
+                } else {
+                    Some(read_torrent(&self.source_file(library)).await?)
+                };
+            self.download(hub, &progress, settings.clone(), source, false)
                 .await?
         };
-        let mut current = loop {
+        let current = loop {
             let latest = settings.borrow_and_update().clone();
             torrent.replace_trackers(latest.trackers.clone());
             save_export(&self.torrent_file(), &torrent).await?;
@@ -483,13 +481,39 @@ impl Job {
                 break latest;
             }
         };
+        self.seed_verified(
+            hub,
+            progress,
+            settings,
+            current,
+            (torrent, files),
+            Some(&self.time_file(library)),
+        )
+        .await
+    }
+
+    // Desktop jobs resume their persisted timer. A foreground run owns only
+    // its own seeding interval and never touches desktop job records.
+    pub(crate) async fn seed_verified(
+        &self,
+        hub: &Hub,
+        progress: Meter,
+        mut settings: watch::Receiver<Arc<Settings>>,
+        mut current: Arc<Settings>,
+        (mut torrent, files): (Torrent, Files),
+        time_path: Option<&Path>,
+    ) -> Result<()> {
         progress.lock().unwrap().hash = Some(hex::encode(torrent.hash()?));
-        let time_path = self.time_file(library);
-        let mut time = SeedTime::load(&time_path)?;
+        let mut time = time_path
+            .map(SeedTime::load)
+            .transpose()?
+            .unwrap_or_default();
         if !self.seed || time.expired || time.remaining(current.max_upload_seconds).is_zero() {
             if self.seed && !time.expired {
                 time.expired = true;
-                time.save(&time_path)?;
+                if let Some(path) = time_path {
+                    time.save(path)?;
+                }
             }
             let mut p = progress.lock().unwrap();
             p.seed_time = time;
@@ -533,7 +557,9 @@ impl Job {
                     p.peers = 0;
                     p.port = None;
                     p.trackers.clear();
-                    time.save(&time_path)?;
+                    if let Some(path) = time_path {
+                        time.save(path)?;
+                    }
                     return Ok(());
                 }
                 p.phase = Phase::Seeding;
@@ -541,8 +567,10 @@ impl Job {
                 p.peers = stats.peers;
                 p.trackers = swarm.trackers();
                 p.port = Some(swarm.address().port());
-                if saved_at.elapsed() >= Duration::from_secs(15) {
-                    time.save(&time_path)?;
+                if let Some(path) = time_path
+                    && saved_at.elapsed() >= Duration::from_secs(15)
+                {
+                    time.save(path)?;
                     saved_at = Instant::now();
                 }
             }

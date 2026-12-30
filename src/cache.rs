@@ -365,9 +365,14 @@ impl Cache {
                     && import_existing(&legacy, &job.previous_dirs, spec, blob).await?)
             {
                 reused += spec.size;
+            } else if cache_only && job.auto_sources {
+                bail!(
+                    "No matching torrent for {}. Import a matching torrent and retry, or use Hybrid mode to allow HTTPS.",
+                    spec.path
+                );
             } else if cache_only {
                 bail!(
-                    "No matching torrent for {}. Import a matching torrent and retry, or choose Enable WebSeed to allow HTTPS.",
+                    "Missing or corrupt cached weight {}. Run download first.",
                     spec.path
                 );
             } else if job.mode == Mode::Http {

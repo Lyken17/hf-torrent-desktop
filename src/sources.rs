@@ -24,7 +24,6 @@ impl Part {
         self,
         parent: &Job,
         hub: &Hub,
-        library: &Path,
         settings: watch::Receiver<Arc<Settings>>,
     ) -> Result<(Torrent, Files)> {
         let job = Job {
@@ -35,20 +34,24 @@ impl Part {
             },
             ..parent.clone()
         };
-        job.download(hub, library, &self.progress, settings, self.source)
+        // A peer-only selection can include weights without torrent metadata
+        // only if all of them are already available and verified locally.
+        let cache_only = job.mode == Mode::Peers && self.source.is_none();
+        job.download(hub, &self.progress, settings, self.source, cache_only)
             .await
     }
 }
 
 // Never combine piece hashes from separate torrents. In a v1 torrent the
 // last piece of one file can include the beginning of the next file.
-async fn plan(job: &Job, library: &Path) -> Result<Vec<Part>> {
+async fn plan(job: &Job, library: Option<&Path>) -> Result<Vec<Part>> {
     let mut remaining = job.snapshot.clone();
     let mut parts = vec![];
     // A user may import a torrent for just the extra files. Keep that
     // swarm pinned even when the cache contains a larger overlapping one.
-    let pin = job.source_file(library);
-    if pin.try_exists()? {
+    if let Some(pin) = library.map(|dir| job.source_file(dir))
+        && pin.try_exists()?
+    {
         let torrent = read_torrent(&pin).await?;
         let snapshot = torrent.selection(&remaining)?;
         let paths: HashSet<_> = snapshot.files.iter().map(|f| &f.path).collect();
@@ -85,10 +88,9 @@ async fn plan(job: &Job, library: &Path) -> Result<Vec<Part>> {
     }
     // A verified export can be reused even after its transfer was removed.
     // Previously imported sources can also supply metadata in a fresh destination.
-    'search: for (dir, extension) in [
-        (job.dir.join("torrents"), "torrent"),
-        (library.to_owned(), "source"),
-    ] {
+    let exports = (job.dir.join("torrents"), "torrent");
+    let imports = library.map(|dir| (dir.to_owned(), "source"));
+    'search: for (dir, extension) in std::iter::once(exports).chain(imports) {
         if check_dir(&dir).is_err() {
             continue;
         }
@@ -148,7 +150,7 @@ async fn plan(job: &Job, library: &Path) -> Result<Vec<Part>> {
 pub async fn download(
     job: &Job,
     hub: &Hub,
-    library: &Path,
+    library: Option<&Path>,
     progress: &Meter,
     settings: watch::Receiver<Arc<Settings>>,
 ) -> Result<(Torrent, Files)> {
@@ -160,7 +162,7 @@ pub async fn download(
             progress.lock().unwrap().message =
                 Some("No matching torrents found. Using HTTPS for the selected files.".into());
         }
-        return part.fetch(job, hub, library, settings).await;
+        return part.fetch(job, hub, settings).await;
     }
 
     let meters: Vec<_> = parts.iter().map(|part| part.progress.clone()).collect();
@@ -179,17 +181,17 @@ pub async fn download(
     if job.mode == Mode::Peers
         && let Some(local) = remainder.take()
     {
-        local.fetch(job, hub, library, settings.clone()).await?;
+        local.fetch(job, hub, settings.clone()).await?;
     }
     let https = async {
         if let Some(part) = remainder {
-            part.fetch(job, hub, library, settings.clone()).await?;
+            part.fetch(job, hub, settings.clone()).await?;
         }
         Ok::<_, anyhow::Error>(())
     };
     let peers = async {
         for part in parts {
-            part.fetch(job, hub, library, settings.clone()).await?;
+            part.fetch(job, hub, settings.clone()).await?;
         }
         Ok::<_, anyhow::Error>(())
     };

@@ -1,0 +1,37 @@
+name: CLI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --release --all-targets -- -D warnings
+      - run: cargo test --locked --release
+      - name: Package CLI
+        run: |
+          ./scripts/package-cli.sh
+          target/release/hf-torrent inspect samples/opt-125m.torrent --json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hf-torrent-${{ runner.os }}-${{ runner.arch }}
+          path: dist/hf-torrent-*.tar.gz
+          if-no-files-found: error
