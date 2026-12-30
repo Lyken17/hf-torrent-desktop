@@ -80,7 +80,7 @@ struct SeedTime: Decodable {
 
 struct Metrics: Decodable {
     let phase: String
-    let transferred, checked, reused, http, hfMirror, modelscope, bt, uploaded: Int64
+    let transferred, checked, reused, http, hfMirror, bt, uploaded: Int64
     let peers: Int
     let trackers: [TrackerStatus]
     let seedTime: SeedTime

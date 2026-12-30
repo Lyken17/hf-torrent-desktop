@@ -117,7 +117,7 @@ impl Torrent {
     pub fn repo(&self) -> Result<&str> {
         let mut repo = None;
         for url in &self.webseeds {
-            let Some(name) = Site::BEP19
+            let Some(name) = Site::ALL
                 .iter()
                 .find_map(|site| url.strip_prefix(site.base())?.strip_suffix("/resolve/"))
             else {

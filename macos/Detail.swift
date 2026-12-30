@@ -94,17 +94,13 @@ struct DetailView: View {
                                     TrackerDetails(id: row.id).environmentObject(store)
                                 }
                         }
-                        if row.job.mode == "hybrid" || p.hfMirror > 0 || p.modelscope > 0 {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 8) {
-                                    Label("HTTP sources", systemImage: "arrow.triangle.branch").fixedSize()
-                                    Spacer()
-                                    sourceTotals.fixedSize()
-                                }
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label("HTTP sources", systemImage: "arrow.triangle.branch")
-                                    sourceTotals
-                                }
+                        if row.job.mode == "hybrid" || p.hfMirror > 0 {
+                            HStack(spacing: 8) {
+                                Label("HTTP sources", systemImage: "arrow.triangle.branch")
+                                Spacer()
+                                Text("Hugging Face  \(bytes(p.http - p.hfMirror))")
+                                Text("·")
+                                Text("HF-Mirror  \(bytes(p.hfMirror))")
                             }.font(.callout).foregroundStyle(.secondary).monospacedDigit()
                         }
                     }.padding(20)
@@ -118,9 +114,9 @@ struct DetailView: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text((row.torrentFile as NSString).lastPathComponent)
                                         .lineLimit(1).truncationMode(.middle).fontWeight(.medium)
-                                    Text("BT v1  ·  4 MiB pieces  ·  \(store.state.trackerSummary)  ·  2 embedded WebSeeds")
+                                    Text("BT v1  ·  4 MiB pieces  ·  \(store.state.trackerSummary)  ·  2 WebSeeds")
                                         .font(.caption).foregroundStyle(.secondary)
-                                    .help("Torrents include Hugging Face and HF-Mirror. HF Torrent also checks for matching ModelScope weights in Hybrid mode.")
+                                    .help("Hugging Face and HF-Mirror")
                                 }
                                 Spacer()
                                 Button("Export Torrent…") { store.export(row) }
@@ -186,18 +182,6 @@ struct DetailView: View {
                 store.selected = nil
             }
         } message: { Text("This stops the transfer and keeps the downloaded files and torrent on disk.") }
-    }
-
-    private var sourceTotals: some View {
-        HStack(spacing: 8) {
-            Text("Hugging Face  \(bytes(p.http - p.hfMirror - p.modelscope))")
-            Text("·")
-            Text("HF-Mirror  \(bytes(p.hfMirror))")
-            if model.repo.contains("/") || p.modelscope > 0 {
-                Text("·")
-                Text("ModelScope  \(bytes(p.modelscope))")
-            }
-        }
     }
 
     private func metric(_ title: String, _ icon: String, _ value: String) -> some View {
