@@ -102,6 +102,8 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     print("PASS model URL and default main revision")
     guard store.mode == first.job.mode, store.state.matchingTransfer?.id == first.id else { exit(16) }
     store.mode = "hybrid"
+    guard store.state.preview?.webseeds.map(\.name) == ["Hugging Face", "HF-Mirror", "ModelScope"] else { exit(28) }
+    print("PASS Hybrid WebSeed list")
     await save("modes")
     guard await store.localWeights(for: store.state.preview!.snapshot).count == 1 else { exit(15) }
     store.paths.insert("flax_model.msgpack")

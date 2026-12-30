@@ -91,6 +91,7 @@ pub struct Stats {
     pub peers: u32,
     pub http: u64,
     pub hf_mirror: u64,
+    pub modelscope: u64,
     pub bt: u64,
     pub finished: bool,
     pub warning: Option<String>,
@@ -147,7 +148,7 @@ impl Swarm {
             ));
             let count = (torrent.info.pieces.len() / 20).min(MAX_WORKERS);
             // Let real peers start first, then release one worker per origin.
-            let origins = if hub.has_mirror() { 2 } else { 1 };
+            let origins = worker.origins();
             for i in 0..count {
                 let delay = Duration::from_millis(1500 + (i / origins) as u64 * 350);
                 peers.push(worker.listen(cancel.child_token(), delay).await?);
@@ -242,7 +243,8 @@ impl Swarm {
         }
         let delivered = self.counters.delivered.load(Ordering::Relaxed);
         let hf_mirror = self.counters.hf_mirror.load(Ordering::Relaxed);
-        let http = self.counters.hugging_face.load(Ordering::Relaxed) + hf_mirror;
+        let modelscope = self.counters.modelscope.load(Ordering::Relaxed);
+        let http = self.counters.hugging_face.load(Ordering::Relaxed) + hf_mirror + modelscope;
         let (peers, bt) = stats
             .live
             .map(|live| {
@@ -262,6 +264,7 @@ impl Swarm {
             checking: matches!(stats.state, TorrentStatsState::Initializing { .. }),
             http,
             hf_mirror,
+            modelscope,
             bt,
             peers,
             warning: self.counters.error.lock().unwrap().clone(),

@@ -6,6 +6,9 @@ use reqwest::{Client, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use tokio::{fs, io::AsyncWriteExt, time::sleep};
 
+mod modelscope;
+pub(crate) use modelscope::ModelScope;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Weight {
     pub path: String,
@@ -63,12 +66,17 @@ pub fn validate_repo(repo: &str) -> Result<()> {
 // and torrents always use a validated repository ID, never the pasted URL.
 pub fn model_id(input: &str) -> Result<&str> {
     let input = input.trim();
-    let repo = if let Some(path) = input.strip_prefix(Site::HuggingFace.base()) {
+    let scope = input
+        .strip_prefix(Site::ModelScope.base())
+        .or_else(|| input.strip_prefix("https://modelscope.ai/models/"));
+    let repo = if let Some(path) = scope.or_else(|| input.strip_prefix(Site::HuggingFace.base())) {
         let path = path.split(['?', '#']).next().unwrap_or_default();
         let path = path.strip_suffix('/').unwrap_or(path);
         ensure!(
-            !path.starts_with("datasets/") && !path.starts_with("spaces/"),
-            "Choose a model page on Hugging Face"
+            !path.starts_with("datasets/")
+                && !path.starts_with("spaces/")
+                && (scope.is_none() || path.contains('/')),
+            "Choose a model page on Hugging Face or ModelScope"
         );
         path
     } else {
@@ -76,7 +84,7 @@ pub fn model_id(input: &str) -> Result<&str> {
     };
     ensure!(
         validate_repo(repo).is_ok(),
-        "Enter a model ID such as Qwen/Qwen3.5-0.8B or its https://huggingface.co/ model page URL"
+        "Enter a model ID such as Qwen/Qwen3.5-0.8B or its Hugging Face or ModelScope page URL"
     );
     Ok(repo)
 }
@@ -188,11 +196,12 @@ impl Snapshot {
 
 // Only these origins can supply WebSeed pieces. An imported url-list
 // never controls the URLs used by the HTTP client.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Site {
     #[default]
     HuggingFace,
     HfMirror,
+    ModelScope,
 }
 
 #[derive(Clone, Serialize)]
@@ -201,31 +210,31 @@ pub struct WebSeedInfo {
     pub url: String,
 }
 
-// The preview and the torrent's BEP 19 url-list share the same repository URLs.
+// BEP 19 appends the torrent name (the Hub commit). ModelScope has independent
+// commits, so its verified file URLs are resolved only at download time.
 pub fn webseeds(repo: &str) -> impl Iterator<Item = WebSeedInfo> {
-    Site::ALL.into_iter().map(move |site| WebSeedInfo {
-        name: match site {
-            Site::HuggingFace => "Hugging Face",
-            Site::HfMirror => "HF-Mirror",
-        },
-        url: format!("{}{repo}/resolve/", site.base()),
-    })
+    Site::BEP19.into_iter().map(move |site| site.info(repo))
 }
 
 impl Site {
-    pub const ALL: [Self; 2] = [Self::HuggingFace, Self::HfMirror];
+    pub const BEP19: [Self; 2] = [Self::HuggingFace, Self::HfMirror];
+
+    fn info(self, repo: &str) -> WebSeedInfo {
+        WebSeedInfo {
+            name: match self {
+                Self::HuggingFace => "Hugging Face",
+                Self::HfMirror => "HF-Mirror",
+                Self::ModelScope => "ModelScope",
+            },
+            url: format!("{}{repo}/resolve/", self.base()),
+        }
+    }
 
     pub fn base(self) -> &'static str {
         match self {
             Self::HuggingFace => "https://huggingface.co/",
             Self::HfMirror => "https://hf-mirror.com/",
-        }
-    }
-
-    pub fn other(self) -> Self {
-        match self {
-            Self::HuggingFace => Self::HfMirror,
-            Self::HfMirror => Self::HuggingFace,
+            Self::ModelScope => "https://www.modelscope.ai/models/",
         }
     }
 }
@@ -235,12 +244,14 @@ pub struct Hub {
     client: Client,
     base: Url,
     mirror: Option<Url>,
+    modelscope: Option<Url>,
 }
 
 impl Hub {
     pub fn new() -> Result<Self> {
         let mut hub = Self::at(Site::HuggingFace.base())?;
         hub.mirror = Some(Url::parse(Site::HfMirror.base())?);
+        hub.modelscope = Some(Url::parse(Site::ModelScope.base())?);
         Ok(hub)
     }
 
@@ -254,11 +265,24 @@ impl Hub {
             client,
             base: Url::parse(base)?,
             mirror: None,
+            modelscope: None,
         })
     }
 
     pub fn has_mirror(&self) -> bool {
         self.mirror.is_some()
+    }
+
+    pub(crate) fn has_modelscope(&self, repo: &str) -> bool {
+        self.modelscope.is_some() && repo.contains('/')
+    }
+
+    pub(crate) fn preview_seeds(&self, repo: &str) -> Vec<WebSeedInfo> {
+        let mut seeds: Vec<_> = webseeds(repo).collect();
+        if self.has_modelscope(repo) {
+            seeds.push(Site::ModelScope.info(repo));
+        }
+        seeds
     }
 
     #[cfg(test)]
@@ -268,7 +292,7 @@ impl Hub {
     }
 
     pub async fn inspect(&self, repo: &str, revision: &str) -> Result<Snapshot> {
-        validate_repo(repo)?;
+        let repo = model_id(repo)?;
         ensure!(
             !revision.is_empty() && revision.len() <= 256 && !matches!(revision, "." | ".."),
             "Enter a branch, tag, or commit ID"
@@ -339,6 +363,29 @@ impl Hub {
         Ok(url)
     }
 
+    pub(crate) fn webseed_url(
+        &self,
+        site: Site,
+        snapshot: &Snapshot,
+        file: &Weight,
+        scope: &ModelScope,
+    ) -> Result<Url> {
+        let base = match site {
+            Site::HuggingFace => &self.base,
+            Site::HfMirror => self
+                .mirror
+                .as_ref()
+                .context("HF-Mirror is not configured")?,
+            Site::ModelScope => {
+                return scope
+                    .get(&file.path)
+                    .cloned()
+                    .context("No matching ModelScope weight");
+            }
+        };
+        Self::resolve(base, snapshot, file)
+    }
+
     async fn response(
         &self,
         url: &Url,
@@ -385,22 +432,13 @@ impl Hub {
 
     pub(crate) async fn range(
         &self,
-        site: Site,
-        snapshot: &Snapshot,
-        file: &Weight,
+        url: &Url,
+        size: u64,
         range: RangeInclusive<u64>,
         mut received: impl FnMut(u64),
     ) -> Result<Vec<u8>> {
         let (start, end) = range.into_inner();
-        let base = match site {
-            Site::HuggingFace => &self.base,
-            Site::HfMirror => self
-                .mirror
-                .as_ref()
-                .context("HF-Mirror is not configured")?,
-        };
-        let url = Self::resolve(base, snapshot, file)?;
-        let mut response = self.response(&url, file.size, start, end).await?;
+        let mut response = self.response(url, size, start, end).await?;
         let len = (end - start + 1) as usize;
         let mut bytes = Vec::with_capacity(len);
         while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
