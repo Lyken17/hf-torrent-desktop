@@ -30,6 +30,11 @@ jobs:
         run: |
           ./scripts/package-cli.sh
           target/release/hf-torrent inspect samples/opt-125m.torrent --json
+      - name: Package macOS app
+        if: runner.os == 'macOS'
+        run: ./scripts/build.sh
+      - name: Check archive ownership and build paths
+        run: python3 tests/check_packages.py
       - uses: actions/upload-artifact@v7
         with:
           name: hf-torrent-${{ runner.os }}-${{ runner.arch }}

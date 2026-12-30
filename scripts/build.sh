@@ -26,13 +26,16 @@ cp target/AppIcon.icns "$app/Contents/Resources/"
 ditto resources/trackerslist "$app/Contents/Resources/trackerslist"
 cp vendor/tracker-comms/LICENSE-APACHE "$app/Contents/Resources/tracker-comms-LICENSE.txt"
 cp vendor/tracker-comms/README.md "$app/Contents/Resources/tracker-comms-README.md"
+# Omit the linker's debug map, which records absolute paths to the Rust archive.
 swiftc -sdk "$SDKROOT" -target "$target" -O -parse-as-library -whole-module-optimization \
+    -file-prefix-map "$PWD=." -Xlinker -S \
     -import-objc-header macos/Bridge.h macos/*.swift ${extra[@]+"${extra[@]}"} \
     target/release/libhf_torrent.a -framework Security -framework SystemConfiguration \
     -Xlinker -dead_strip -o "$app/Contents/MacOS/$name"
+scripts/check-build-paths.sh "$app/Contents/MacOS/$name"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 printf '%s\n' "$PWD/$app"
 if [[ "${1:-}" != "--qa" ]]; then
-    ditto -c -k --sequesterRsrc --keepParent "$app" "dist/HF-Torrent-$(uname -m).zip"
+    ditto -c -k --norsrc --keepParent "$app" "dist/HF-Torrent-$(uname -m).zip"
 fi

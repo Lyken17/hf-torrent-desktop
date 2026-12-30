@@ -329,7 +329,9 @@ cargo test --release --locked
 ```
 
 Run `./scripts/package-cli.sh` to build `dist/hf-torrent-<host>.tar.gz` with the executable,
-sample torrents, README and notices.
+sample torrents, README and notices. Cargo remaps local paths in compiled code, and the
+packaging scripts check the executables before distribution. Run `python3 tests/check_packages.py`
+to check the CLI archive and, on macOS, the app ZIP built by `./scripts/build.sh`.
 
 <details>
 <summary>Run the network and interoperability tests</summary>

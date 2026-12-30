@@ -1,0 +1,5 @@
+[build]
+# Dependency panic locations are compiled into the CLI and the macOS static library.
+rustc-wrapper = "scripts/rustc-remap.sh"
+# Keep local paths in diagnostics. Changing rustflags also invalidates old, unremapped crates.
+rustflags = ["--remap-path-scope=macro,debuginfo,coverage,object"]
