@@ -97,7 +97,9 @@ To test a multi-file transfer, select both `pytorch_model.bin` and `flax_model.m
 
 ## Download other models
 
-Enter a **Model ID** and a **Revision** (branch, tag, or full commit ID), then click **Load Files**. You can filter files by name and select multiple files, such as all the safetensors shards for a model.
+In **New Download**, enter a model ID such as `Qwen/Qwen3.5-0.8B` or paste its Hugging Face page URL `https://huggingface.co/Qwen/Qwen3.5-0.8B` into **Model ID or URL**. Both point to the same model and share the same local cache.
+
+**Revision** defaults to `main` when you change models or leave the field blank. To load a different revision, enter a branch, tag, or full commit ID after choosing the model. Click **Load Files** to filter and select weights, such as all the safetensors shards for a model.
 
 HF Torrent lists public weight files with LFS SHA-256 digests from the Hub API. It downloads only the weights you select. To run the model locally, obtain any required configuration files, tokenizer, or vocabulary separately.
 

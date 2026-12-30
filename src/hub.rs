@@ -59,6 +59,28 @@ pub fn validate_repo(repo: &str) -> Result<()> {
     Ok(())
 }
 
+// Accept model page links only at the input boundary. The Hub client, cache,
+// and torrents always use a validated repository ID, never the pasted URL.
+pub fn model_id(input: &str) -> Result<&str> {
+    let input = input.trim();
+    let repo = if let Some(path) = input.strip_prefix(Site::HuggingFace.base()) {
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let path = path.strip_suffix('/').unwrap_or(path);
+        ensure!(
+            !path.starts_with("datasets/") && !path.starts_with("spaces/"),
+            "Choose a model page on Hugging Face"
+        );
+        path
+    } else {
+        input
+    };
+    ensure!(
+        validate_repo(repo).is_ok(),
+        "Enter a model ID such as Qwen/Qwen3.5-0.8B or its https://huggingface.co/ model page URL"
+    );
+    Ok(repo)
+}
+
 pub fn validate_path(path: &str) -> Result<()> {
     ensure!(
         path.len() <= 1024

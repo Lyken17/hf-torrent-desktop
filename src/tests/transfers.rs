@@ -31,6 +31,61 @@ async fn command(engine: &Engine, mut request: Value) -> Result<Value> {
     .await?)
 }
 
+#[test]
+fn model_input_accepts_ids_and_hugging_face_model_pages() -> Result<()> {
+    use crate::hub::model_id;
+    let repo = "Qwen/Qwen3.5-0.8B";
+    for input in [
+        repo,
+        "https://huggingface.co/Qwen/Qwen3.5-0.8B",
+        "  https://huggingface.co/Qwen/Qwen3.5-0.8B/?ref=share#usage  ",
+    ] {
+        assert_eq!(model_id(input)?, repo);
+    }
+    for input in [
+        "https://huggingface.co/",
+        "https://huggingface.co.example.org/team/model",
+        "https://huggingface.co@example.org/team/model",
+        "https://huggingface.co/datasets/example",
+        "https://huggingface.co/spaces/example",
+        "https://huggingface.co/team/model/blob/main/config.json",
+        "https://huggingface.co/team/../model",
+        "https://huggingface.co/team%2Fmodel",
+    ] {
+        assert!(model_id(input).is_err(), "{input}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_id_and_url_share_the_main_revision_and_transfer() -> Result<()> {
+    let source = tempfile::tempdir()?;
+    let library = tempfile::tempdir()?;
+    let root = tempfile::tempdir()?;
+    let (model, _) = fixture(source.path(), &[357]).await?;
+    multi::write_model(source.path(), &model).await?;
+    let engine = Engine::new(library.path().into(), origin(source.path(), false).await?)?;
+    let start =
+        json!({"kind":"start","folder":root.path(),"mode":"http","paths":[model.files[0].path]});
+    let by_url = command(
+        &engine,
+        json!({
+            "kind":"lookup","repo":"https://huggingface.co/test/model","revision":"  "
+        }),
+    )
+    .await?;
+    assert_eq!(by_url["preview"]["snapshot"], json!(model));
+    let first = command(&engine, start.clone()).await?;
+    assert_eq!(first["rows"][0]["job"]["revision"], "main");
+    until(&engine, "ready").await?;
+    let by_id = command(&engine, json!({"kind":"lookup","repo":model.repo})).await?;
+    assert_eq!(by_id["preview"]["webseeds"], by_url["preview"]["webseeds"]);
+    let repeated = command(&engine, start).await?;
+    assert_eq!(repeated["added"], first["added"]);
+    assert_eq!(repeated["rows"].as_array().unwrap().len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn webseed_previews_follow_the_loaded_repository_and_import() -> Result<()> {
     let source = tempfile::tempdir()?;

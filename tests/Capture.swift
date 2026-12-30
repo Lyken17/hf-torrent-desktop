@@ -92,8 +92,14 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     print("PASS native settings + manual tracker preview + timed seeding")
     store.selected = nil
     await save("choose-model")
+    store.revision = first.job.snapshot.commit
+    store.repo = "https://huggingface.co/facebook/opt-125m"
+    guard store.revision == "main" else { exit(25) }
+    store.revision = "  "
     store.lookup()
     await waitFor("model") { store.validSelection && store.hasTorrent }
+    guard store.revision == "main", store.state.preview?.snapshot.repo == first.job.snapshot.repo else { exit(26) }
+    print("PASS model URL and default main revision")
     guard store.mode == first.job.mode, store.state.matchingTransfer?.id == first.id else { exit(16) }
     store.mode = "hybrid"
     await save("modes")
@@ -139,6 +145,7 @@ func captureQA(_ store: Store, _ openSettings: OpenSettingsAction) async {
     let before = store.state.rows[0]
     store.loadTorrent(URL(fileURLWithPath: first.torrentFile))
     await waitFor("import") { store.state.preview?.locked == true && store.validSelection }
+    guard store.revision == first.job.snapshot.commit else { exit(27) }
     store.mode = "hybrid"
     await save("imported-hybrid")
     store.peer = "127.0.0.1:\(port)"

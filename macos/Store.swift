@@ -162,7 +162,12 @@ final class Store: ObservableObject {
     @Published var settingsReply: SettingsReply?
     @Published var selected: String?
     @Published var error: String?
-    @Published var repo = "facebook/opt-125m"
+    @Published var repo = "facebook/opt-125m" {
+        didSet {
+            // A revision from an earlier model or torrent belongs to that model.
+            if repo != oldValue && revision != "main" { revision = "main" }
+        }
+    }
     @Published var revision = "main"
     @Published var paths = Set<String>()
     @Published var mode = "hybrid"
@@ -330,6 +335,8 @@ final class Store: ObservableObject {
     }
 
     func lookup() {
+        let ref = revision.trimmingCharacters(in: .whitespacesAndNewlines)
+        revision = ref.isEmpty ? "main" : ref
         selected = nil
         lastQuery = query
         paths.removeAll()
