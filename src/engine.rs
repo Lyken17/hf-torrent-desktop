@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use crate::{
-    hub::{Hub, Snapshot, WebSeedInfo, webseeds},
+    hub::{Hub, Snapshot, WebSeedInfo, model_id, webseeds},
     job::{Job, Meter, Mode, Phase, SeedTime, read_torrent},
     metainfo::Torrent,
     settings::{ImportPreview, SETTINGS_FILE, Settings},
@@ -57,6 +57,7 @@ enum Command {
     },
     Lookup {
         repo: String,
+        #[serde(default)]
         revision: String,
     },
     Import {
@@ -96,7 +97,11 @@ struct Preview {
 
 impl Preview {
     async fn lookup(hub: &Hub, repo: &str, revision: &str) -> Result<Self> {
-        let snapshot = hub.inspect(repo, revision).await?;
+        let revision = match revision.trim() {
+            "" => "main",
+            value => value,
+        };
+        let snapshot = hub.inspect(model_id(repo)?, revision).await?;
         // The first matching preset is the default selection. All matching
         // presets remain available as the user adds or removes files.
         let mut torrent_files = Vec::new();
@@ -488,7 +493,7 @@ impl Actor {
                 self.query = Some(tokio::spawn(async move {
                     let result = match cmd {
                         Command::Lookup { repo, revision } => {
-                            Preview::lookup(&hub, repo.trim(), revision.trim()).await
+                            Preview::lookup(&hub, &repo, &revision).await
                         }
                         Command::Import { path } => Preview::import(&hub, &path).await,
                         _ => unreachable!(),

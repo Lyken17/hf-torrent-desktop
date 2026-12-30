@@ -35,8 +35,8 @@ struct NewDownload: View {
                     }
                     HStack(alignment: .bottom, spacing: 12) {
                         VStack(alignment: .leading, spacing: 9) {
-                            SectionTitle(title: "Model ID")
-                            TextField("owner/model-name", text: $store.repo)
+                            SectionTitle(title: "Model ID or URL")
+                            TextField("owner/model-name or https://huggingface.co/owner/model-name", text: $store.repo)
                                 .textFieldStyle(.roundedBorder).onSubmit { store.lookup() }
                         }
                         VStack(alignment: .leading, spacing: 9) {
@@ -46,7 +46,7 @@ struct NewDownload: View {
                         }.frame(width: 135)
                         Button { store.lookup() } label: {
                             Label("Load Files", systemImage: "magnifyingglass")
-                        }.disabled(store.state.busy || store.repo.isEmpty || store.revision.isEmpty)
+                        }.disabled(store.state.busy || store.repo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }.controlSize(.large)
 
                     if store.state.busy {
